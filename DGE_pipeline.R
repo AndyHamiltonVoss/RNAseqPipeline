@@ -183,12 +183,33 @@ if (isTRUE(config$run_ercc_dose_heatmap)) {
 #===============================================================================
 # Filter low-count genes
 #===============================================================================
+#
+# gene_filter_method = "filterByExpr" opts into edgeR::filterByExpr()
+# (design-aware, see R/io.R) instead of the default flat-threshold
+# filter_low_counts(). Left unset, every existing config keeps its
+# current behavior unchanged.
+#===============================================================================
 
-counts <- filter_low_counts(
-    counts = counts,
-    minimum_counts = config$minimum_counts,
-    minimum_samples = config$minimum_samples
-)
+if (identical(config$gene_filter_method, "filterByExpr")) {
+
+    design_formula <- adjust_design_formula_for_library(config$design_formula, metadata)
+
+    design_matrix <- stats::model.matrix(stats::as.formula(design_formula), data = metadata)
+
+    counts <- filter_low_counts_edger(
+        counts = counts,
+        design_matrix = design_matrix
+    )
+
+} else {
+
+    counts <- filter_low_counts(
+        counts = counts,
+        minimum_counts = config$minimum_counts,
+        minimum_samples = config$minimum_samples
+    )
+
+}
 
 #===============================================================================
 # Run QC / PCA

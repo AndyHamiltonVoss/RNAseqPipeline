@@ -226,15 +226,33 @@ get_compare_exp_gsea_sources <- function(
     external_path = "/mnt/d/DRUGseq/ref/1-s2.0-S0026895X24018340-mmc4-992_supp_datafile2_24h.xlsx",
     amp0786_dir = "results/AMP0786/DESeq2/Tables",
     amp0961_dir = "results/AMP0961/DESeq2/Tables",
-    include_external = TRUE
+    include_external = TRUE,
+    rank_by = c("log2FoldChange", "stat"),
+    # See R/compare_exp_filterexpr.R's header -- restricts each AMP0786/
+    # AMP0961 source's ranked gene vector to the edgeR::filterByExpr()-
+    # passing genes for its own (dose vs. own DMSO/Control) contrast.
+    apply_filterexpr = TRUE
 ) {
+
+    rank_by <- match.arg(rank_by)
+
+    # rank_by = "stat": DESeq2's Wald statistic, only present in the
+    # "_raw.csv" files (apeglm/ashr shrinkage doesn't produce a Wald
+    # stat -- same reason R/gsea.R's run_gsea(rank_by = "stat") reads
+    # "_raw.csv" instead of "_shrunk.csv"). The external sheet's own
+    # "stat" column is already this same raw Wald statistic, so no
+    # ashr shrinkage step is needed/applicable for that source either.
+    deseq2_suffix <- if (rank_by == "stat") "_raw.csv" else "_shrunk.csv"
 
     sources <- list()
 
     if (include_external) {
 
         external_results <- read_external_compound_results(external_path, paste0(compound, "_vs_DMSO"))
-        external_results <- apply_ashr_shrinkage(external_results, "log2FoldChange", "lfcSE")
+
+        if (rank_by == "log2FoldChange") {
+            external_results <- apply_ashr_shrinkage(external_results, "log2FoldChange", "lfcSE")
+        }
 
         sources[[length(sources) + 1]] <- list(
             source_label = "external", label = paste0(compound, "_vs_DMSO_24h"),
@@ -244,35 +262,59 @@ get_compare_exp_gsea_sources <- function(
 
     }
 
+    if (length(amp0786_doses) > 0 && apply_filterexpr) {
+        amp0786_raw <- get_amp0786_raw_counts_cached()
+    }
+
     for (dose in amp0786_doses) {
 
-        f <- file.path(amp0786_dir, paste0("DESeq2_group_", compound, "_", dose, "_vs_DMSO_shrunk.csv"))
+        f <- file.path(amp0786_dir, paste0("DESeq2_group_", compound, "_", dose, "_vs_DMSO", deseq2_suffix))
 
         if (!file.exists(f)) {
-            warning("Missing AMP0786 shrunk file, skipping: ", f)
+            warning("Missing AMP0786 file, skipping: ", f)
             next
+        }
+
+        results_table <- utils::read.csv(f)
+
+        if (apply_filterexpr) {
+            results_table <- restrict_source_to_filterexpr(
+                results_table, "gene", amp0786_raw, "DMSO", paste0(compound, "_", dose)
+            )
         }
 
         sources[[length(sources) + 1]] <- list(
             source_label = "AMP0786", label = paste0(compound, "_", dose),
-            results_table = utils::read.csv(f),
+            results_table = results_table,
             gene_col = "gene", padj_col = "padj", from_type = "ENSEMBL"
         )
 
     }
 
+    if (length(amp0961_doses) > 0 && apply_filterexpr) {
+        amp0961_raw <- get_amp0961_raw_counts_cached()
+    }
+
     for (dose in amp0961_doses) {
 
-        f <- file.path(amp0961_dir, paste0("DESeq2_group_", compound, "_", dose, "_vs_Control_shrunk.csv"))
+        f <- file.path(amp0961_dir, paste0("DESeq2_group_", compound, "_", dose, "_vs_Control", deseq2_suffix))
 
         if (!file.exists(f)) {
-            warning("Missing AMP0961 shrunk file, skipping: ", f)
+            warning("Missing AMP0961 file, skipping: ", f)
             next
+        }
+
+        results_table <- utils::read.csv(f)
+
+        if (apply_filterexpr) {
+            results_table <- restrict_source_to_filterexpr(
+                results_table, "gene", amp0961_raw, "Control", paste0(compound, "_", dose)
+            )
         }
 
         sources[[length(sources) + 1]] <- list(
             source_label = "AMP0961", label = paste0(compound, "_", dose),
-            results_table = utils::read.csv(f),
+            results_table = results_table,
             gene_col = "gene", padj_col = "padj", from_type = "ENSEMBL"
         )
 
@@ -294,8 +336,16 @@ run_compare_exp_gsea <- function(
     amp0786_dir = "results/AMP0786/DESeq2/Tables",
     amp0961_dir = "results/AMP0961/DESeq2/Tables",
     include_external = TRUE,
+    # "log2FoldChange" (default): shrunken LFC from "*_shrunk.csv",
+    # output to GSEA_LFC_<alpha>/ -- this module's original/established
+    # convention. "stat": DESeq2's Wald statistic from "*_raw.csv"
+    # (the only file with a "stat" column; shrinkage doesn't produce
+    # one), output to GSEA_<alpha>/ -- mirrors R/gsea.R's own
+    # run_gsea(rank_by = ...) "stat" vs. "log2FoldChange" / "GSEA" vs.
+    # "GSEA_LFC" directory convention exactly.
+    rank_by = c("log2FoldChange", "stat"),
     alpha = 0.05,
-    output_dir = file.path("results/compare_exp", compound, sprintf("GSEA_LFC_%s", alpha)),
+    output_dir = file.path("results/compare_exp", compound, sprintf(if (rank_by == "stat") "GSEA_%s" else "GSEA_LFC_%s", alpha)),
     figure_width = 8,
     figure_height = 6,
     figure_dpi = 600,
@@ -303,7 +353,9 @@ run_compare_exp_gsea <- function(
     save_pdf = TRUE
 ) {
 
-    message(sprintf("Running cross-dataset %s GSEA KEGG comparison...", compound))
+    rank_by <- match.arg(rank_by)
+
+    message(sprintf("Running cross-dataset %s GSEA KEGG comparison (ranked by %s)...", compound, rank_by))
 
     if (!requireNamespace("clusterProfiler", quietly = TRUE)) {
         stop("Package 'clusterProfiler' is required.")
@@ -320,15 +372,17 @@ run_compare_exp_gsea <- function(
 
     gsea_config <- make_gsea_config_stub(alpha, figure_width, figure_height, figure_dpi, save_png, save_pdf)
 
-    sources <- get_compare_exp_gsea_sources(compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external)
+    sources <- get_compare_exp_gsea_sources(compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external, rank_by)
 
     summary_rows <- list()
+
+    rank_value_col <- if (rank_by == "stat") "stat" else "shrunken_log2FoldChange"
 
     for (src in sources) {
 
         message(sprintf("Running GSEA KEGG: %s (%s)...", src$source_label, src$label))
 
-        gsea_result <- run_gsea_kegg_for_source(src$results_table, src$gene_col, "log2FoldChange", src$from_type, org_pkg, kegg_organism, gsea_config)
+        gsea_result <- run_gsea_kegg_for_source(src$results_table, src$gene_col, rank_by, src$from_type, org_pkg, kegg_organism, gsea_config)
 
         filename_base <- paste0("GSEA_KEGG_", src$source_label, "_", src$label)
 
@@ -340,21 +394,21 @@ run_compare_exp_gsea <- function(
         # significant-only result above anyway.
         save_gsea_result(gsea_result$dense, paste0(filename_base, "_dense"), table_dir, figure_dir, gsea_config, make_dotplot = FALSE)
 
-        # The ranked (shrunken log2FoldChange, ENTREZID) vector actually
-        # fed to gseKEGG() for this source -- same ranking
+        # The ranked (rank_value_col, ENTREZID) vector actually fed to
+        # gseKEGG() for this source -- same ranking
         # build_ranked_gene_vector()/build_ranked_entrez_vector_generic()
         # produced inside run_gsea_kegg_for_source(), already sorted
-        # descending. padj is the original (pre-shrinkage) DESeq2/ashr
-        # gene-level adjusted p-value for that same gene, for reference
-        # only -- it plays no role in the ranking itself, which is by
-        # shrunken LFC.
+        # descending. padj is the gene-level adjusted p-value from that
+        # same source file (raw DESeq2 padj for rank_by = "stat";
+        # pre-shrinkage DESeq2/ashr padj for rank_by = "log2FoldChange"),
+        # for reference only -- it plays no role in the ranking itself.
         ranked_list <- data.frame(
             rank = seq_along(gsea_result$ranked_entrez_vector),
             ENTREZID = names(gsea_result$ranked_entrez_vector),
-            shrunken_log2FoldChange = as.numeric(gsea_result$ranked_entrez_vector),
-            padj = as.numeric(gsea_result$ranked_entrez_padj[names(gsea_result$ranked_entrez_vector)]),
             stringsAsFactors = FALSE
         )
+        ranked_list[[rank_value_col]] <- as.numeric(gsea_result$ranked_entrez_vector)
+        ranked_list$padj <- as.numeric(gsea_result$ranked_entrez_padj[names(gsea_result$ranked_entrez_vector)])
 
         save_csv(
             ranked_list,
@@ -940,8 +994,20 @@ run_compare_exp_gsea_kegg_dotplot <- function(
     amp0786_doses = c("1nM", "10nM", "100nM", "1000nM"),
     amp0961_doses = c("0.125nM", "2.5nM", "50nM", "1000nM"),
     include_external = TRUE,
+    # Only selects which already-saved GSEA_KEGG_*.csv tables to read
+    # (output_dir's default) -- see run_compare_exp_gsea()'s rank_by for
+    # what it means for the underlying GSEA run itself.
+    rank_by = c("log2FoldChange", "stat"),
     alpha = 0.05,
-    output_dir = file.path("results/compare_exp", compound, sprintf("GSEA_LFC_%s", alpha)),
+    output_dir = file.path("results/compare_exp", compound, sprintf(if (rank_by == "stat") "GSEA_%s" else "GSEA_LFC_%s", alpha)),
+    # Adds one extra column reading the pooled (both experiments
+    # combined into one DESeq2 coefficient, see
+    # R/prepare_amp0786_amp0961_combined_data.R) GSEA KEGG result from
+    # results/AMP0786_AMP0961/, for the one dose per compound that
+    # analysis covers (MRL24_100nM, Rosi_1000nM) -- NULL/no match for
+    # any other compound just skips it, no error.
+    include_amp0786_amp0961_pooled = TRUE,
+    amp0786_amp0961_dir = "results/AMP0786_AMP0961",
     max_pathways = 40,
     figure_width = 10,
     figure_height = 9,
@@ -950,7 +1016,9 @@ run_compare_exp_gsea_kegg_dotplot <- function(
     save_pdf = TRUE
 ) {
 
-    message(sprintf("Running %s GSEA KEGG dot plots (up/down)...", compound))
+    rank_by <- match.arg(rank_by)
+
+    message(sprintf("Running %s GSEA KEGG dot plots (up/down, ranked by %s)...", compound, rank_by))
 
     if (!requireNamespace("ggplot2", quietly = TRUE)) {
         stop("Package 'ggplot2' is required.")
@@ -994,6 +1062,60 @@ run_compare_exp_gsea_kegg_dotplot <- function(
             NES = result_df$NES,
             stringsAsFactors = FALSE
         )
+
+    }
+
+    # One extra column: the AMP0786_AMP0961 pooled analysis's own GSEA
+    # KEGG result for whichever single dose it covers for this compound
+    # (not a compare_exp source -- a different pipeline run entirely,
+    # see this function's header).
+    if (include_amp0786_amp0961_pooled) {
+
+        pooled_group <- switch(compound, Rosi = "Rosi_1000nM", MRL24 = "MRL24_100nM", NULL)
+
+        if (is.null(pooled_group)) {
+
+            message(sprintf("No AMP0786_AMP0961 pooled analysis exists for %s; skipping that column.", compound))
+
+        } else {
+
+            pooled_subdir <- if (rank_by == "stat") "GSEA" else "GSEA_LFC"
+            pooled_f <- file.path(amp0786_amp0961_dir, pooled_subdir, "KEGG", "Tables", sprintf("GSEA_KEGG_%s.csv", pooled_group))
+            pooled_x_label <- sprintf("Pooled\n%s", pooled_group)
+
+            if (!file.exists(pooled_f)) {
+
+                warning("Missing AMP0786_AMP0961 pooled GSEA KEGG result file, skipping: ", pooled_f)
+
+            } else {
+
+                pooled_df <- utils::read.csv(pooled_f)
+
+                if (nrow(pooled_df) > 0) {
+
+                    x_levels <- c(x_levels, pooled_x_label)
+                    figure_width <- figure_width + 1.2
+
+                    pooled_leading_edge_count <- vapply(
+                        strsplit(as.character(pooled_df$core_enrichment), "/", fixed = TRUE),
+                        function(g) length(unique(g)),
+                        integer(1)
+                    )
+
+                    rows[[length(rows) + 1]] <- data.frame(
+                        x_label = pooled_x_label,
+                        Description = pooled_df$Description,
+                        Count = pooled_leading_edge_count,
+                        p.adjust = pooled_df$p.adjust,
+                        NES = pooled_df$NES,
+                        stringsAsFactors = FALSE
+                    )
+
+                }
+
+            }
+
+        }
 
     }
 

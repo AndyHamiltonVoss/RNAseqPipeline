@@ -155,6 +155,46 @@ filter_low_counts <- function(
 }
 
 #===============================================================================
+# Filter Low Count Genes via edgeR::filterByExpr() (Design-Aware)
+#===============================================================================
+#
+# Unlike filter_low_counts()'s flat "raw count >= X in >= Y samples"
+# rule, filterByExpr() adapts its threshold to library size (CPM-based,
+# not raw counts) and to the design: a gene only needs to clear the bar
+# in ONE group's worth of samples (by default, the smallest group in
+# `design`/`group`), not uniformly across the whole dataset. This keeps
+# genes that are near-silent in one group but consistently well-
+# expressed in another (exactly the kind of gene -- near-zero baseMean
+# overall, but a clean, reproducible per-group signal -- that still
+# passed a flat baseMean-based filter but then showed only weak apeglm
+# shrinkage, since it's genuinely low-confidence as an OVERALL
+# expression level despite being a confident per-group one); the point
+# of switching to this filter is to drop genes that fail that bar in
+# EVERY group, which a global baseMean threshold doesn't target.
+#===============================================================================
+
+filter_low_counts_edger <- function(counts, design_matrix) {
+
+    if (!requireNamespace("edgeR", quietly = TRUE)) {
+        stop("Package 'edgeR' is required.")
+    }
+
+    keep <- edgeR::filterByExpr(as.matrix(counts), design = design_matrix)
+
+    filtered <- counts[keep, , drop = FALSE]
+
+    message(
+        sprintf(
+            "Filtered %d low-count genes (edgeR::filterByExpr, design-aware).",
+            sum(!keep)
+        )
+    )
+
+    return(filtered)
+
+}
+
+#===============================================================================
 # Get Sample Names
 #===============================================================================
 
