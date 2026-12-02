@@ -195,6 +195,43 @@ filter_low_counts_edger <- function(counts, design_matrix) {
 }
 
 #===============================================================================
+# Filter Low Count Genes by CPM (>= min_cpm in >= min_fraction of Samples)
+#===============================================================================
+#
+# A simpler, non-design-aware alternative to filter_low_counts_edger():
+# library-size-normalized (CPM, not raw counts) like filterByExpr, but a
+# single flat rule applied uniformly across ALL samples (ignoring
+# group/design), not an adaptive per-smallest-group threshold. Default
+# min_cpm = 1, min_fraction = 0.5 is the classic "expressed in at least
+# half the samples" rule.
+#===============================================================================
+
+filter_low_counts_cpm <- function(counts, min_cpm = 1, min_fraction = 0.5) {
+
+    if (!requireNamespace("edgeR", quietly = TRUE)) {
+        stop("Package 'edgeR' is required.")
+    }
+
+    cpm_matrix <- edgeR::cpm(as.matrix(counts))
+
+    min_samples <- ceiling(min_fraction * ncol(counts))
+
+    keep <- rowSums(cpm_matrix >= min_cpm) >= min_samples
+
+    filtered <- counts[keep, , drop = FALSE]
+
+    message(
+        sprintf(
+            "Filtered %d low-count genes (CPM >= %g in >= %d%% of samples).",
+            sum(!keep), min_cpm, round(100 * min_fraction)
+        )
+    )
+
+    return(filtered)
+
+}
+
+#===============================================================================
 # Get Sample Names
 #===============================================================================
 

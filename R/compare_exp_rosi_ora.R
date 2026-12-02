@@ -292,10 +292,13 @@ get_compare_exp_sources <- function(
     include_external = TRUE,
     # Restricts each AMP0786/AMP0961 source's gene universe to the
     # edgeR::filterByExpr()-passing genes for its own (dose vs. own
-    # DMSO/Control) contrast -- see R/compare_exp_filterexpr.R's header.
+    # DMSO/Control) contrast -- see R/compare_exp_gene_filter.R's header.
     # Does not affect the external source (no raw counts available) or
     # the main pipeline's own DESeq2 output.
-    apply_filterexpr = TRUE
+    apply_gene_filter = TRUE,
+    # When set, saves the kept-gene table for each AMP0786/AMP0961
+    # source to <gene_filter_save_dir>/gene_filter_kept_genes_<source>_<label>.csv.
+    gene_filter_save_dir = NULL
 ) {
 
     sources <- list()
@@ -310,7 +313,7 @@ get_compare_exp_sources <- function(
 
     }
 
-    if (length(amp0786_doses) > 0 && apply_filterexpr) {
+    if (length(amp0786_doses) > 0 && apply_gene_filter) {
         amp0786_raw <- get_amp0786_raw_counts_cached()
     }
 
@@ -325,9 +328,10 @@ get_compare_exp_sources <- function(
 
         results_table <- utils::read.csv(f)
 
-        if (apply_filterexpr) {
-            results_table <- restrict_source_to_filterexpr(
-                results_table, "gene", amp0786_raw, "DMSO", paste0(compound, "_", dose)
+        if (apply_gene_filter) {
+            results_table <- restrict_source_to_gene_filter(
+                results_table, "gene", amp0786_raw, "DMSO", paste0(compound, "_", dose),
+                save_dir = gene_filter_save_dir, save_label = paste0("AMP0786_", compound, "_", dose)
             )
         }
 
@@ -339,7 +343,7 @@ get_compare_exp_sources <- function(
 
     }
 
-    if (length(amp0961_doses) > 0 && apply_filterexpr) {
+    if (length(amp0961_doses) > 0 && apply_gene_filter) {
         amp0961_raw <- get_amp0961_raw_counts_cached()
     }
 
@@ -354,9 +358,10 @@ get_compare_exp_sources <- function(
 
         results_table <- utils::read.csv(f)
 
-        if (apply_filterexpr) {
-            results_table <- restrict_source_to_filterexpr(
-                results_table, "gene", amp0961_raw, "Control", paste0(compound, "_", dose)
+        if (apply_gene_filter) {
+            results_table <- restrict_source_to_gene_filter(
+                results_table, "gene", amp0961_raw, "Control", paste0(compound, "_", dose),
+                save_dir = gene_filter_save_dir, save_label = paste0("AMP0961_", compound, "_", dose)
             )
         }
 
@@ -409,7 +414,10 @@ run_compare_exp_rosi_ora <- function(
     dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
     dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 
-    sources <- get_compare_exp_sources(compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external)
+    sources <- get_compare_exp_sources(
+        compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external,
+        gene_filter_save_dir = table_dir
+    )
 
     summary_rows <- list()
 
@@ -441,6 +449,20 @@ run_compare_exp_rosi_ora <- function(
             save_compare_exp_result(
                 ora_direction$result, paste0(filename_base, "_", direction), table_dir, figure_dir,
                 figure_width, figure_height, figure_dpi, save_png, save_pdf
+            )
+
+            # Every tested pathway in this direction (not just
+            # significant ones) -- run_compare_exp_kegg_dotplot() always
+            # reads this dense table for cell values, mirroring the GSEA
+            # side's own "_dense" convention (run_compare_exp_gsea()).
+            ora_direction_dense <- run_kegg_ora_padj_only_direction(
+                src$results_table, src$gene_col, "log2FoldChange", src$padj_col, src$from_type, org_db, kegg_organism, alpha, direction,
+                pvalue_cutoff = 1
+            )
+
+            save_compare_exp_result(
+                ora_direction_dense$result, paste0(filename_base, "_", direction, "_dense"), table_dir, figure_dir,
+                figure_width, figure_height, figure_dpi, save_png = FALSE, save_pdf = FALSE
             )
 
         }
@@ -1538,7 +1560,8 @@ get_compare_exp_source_labels <- function(
 
 build_and_save_kegg_direction_dotplot <- function(
     dot_table, x_levels, compound, alpha, direction_label, file_tag,
-    table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+    table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+    pathway_rank_by = "effect_size", highest_dose_x_labels = x_levels
 ) {
 
     if (nrow(dot_table) == 0) {
@@ -1546,17 +1569,35 @@ build_and_save_kegg_direction_dotplot <- function(
         return(NULL)
     }
 
-    n_sources_by_pathway <- tapply(dot_table$x_label, dot_table$Description, function(x) length(unique(x)))
-    best_p_by_pathway <- tapply(dot_table$p.adjust, dot_table$Description, min)
+    # Ranked using only each pathway's value at the HIGHEST-dose column
+    # for each source family (the last entry of amp0786_doses/
+    # amp0961_doses -- see highest_dose_x_labels in
+    # run_compare_exp_kegg_dotplot() -- plus External, which has only
+    # one dose to begin with): a pathway that's only strong/significant
+    # at a low, sub-saturating dose shouldn't outrank one that's
+    # strong/significant at the highest dose tested, even if the low-
+    # dose value happens to be numerically larger/smaller somewhere.
+    # n_sources/the other criterion are tiebreakers at that same subset
+    # of columns, not across every dose.
+    ranking_rows <- dot_table[dot_table$x_label %in% highest_dose_x_labels, ]
+
+    best_effect_by_pathway <- tapply(ranking_rows$FoldEnrichment, ranking_rows$Description, max)
+    n_sources_by_pathway <- tapply(ranking_rows$x_label, ranking_rows$Description, function(x) length(unique(x)))
+    best_p_by_pathway <- tapply(ranking_rows$p.adjust, ranking_rows$Description, min)
 
     pathway_summary <- data.frame(
         Description = names(n_sources_by_pathway),
+        best_effect = best_effect_by_pathway[names(n_sources_by_pathway)],
         n_sources = as.integer(n_sources_by_pathway),
         best_p = best_p_by_pathway[names(n_sources_by_pathway)],
         stringsAsFactors = FALSE
     )
 
-    pathway_summary <- pathway_summary[order(-pathway_summary$n_sources, pathway_summary$best_p), ]
+    pathway_summary <- if (pathway_rank_by == "padj") {
+        pathway_summary[order(pathway_summary$best_p, -pathway_summary$n_sources, -pathway_summary$best_effect), ]
+    } else {
+        pathway_summary[order(-pathway_summary$best_effect, -pathway_summary$n_sources, pathway_summary$best_p), ]
+    }
 
     selected_pathways <- utils::head(pathway_summary$Description, max_pathways)
 
@@ -1571,9 +1612,23 @@ build_and_save_kegg_direction_dotplot <- function(
 
     n_pathways_shown <- length(selected_pathways)
 
-    dot_plot <- ggplot2::ggplot(dot_table, ggplot2::aes(x = x_label, y = Description, size = Count, color = p.adjust)) +
+    # Always sized by effect size (fold enrichment), not gene count,
+    # since effect size is already the primary ranking criterion above.
+    dot_table$size_value <- dot_table$FoldEnrichment
+    size_label <- "Effect size\n(fold enrichment)"
+    size_subtitle <- "size = effect size (fold enrichment)"
+
+    # Color on a log10 scale, not linear: most cells sit at padj well
+    # above 0.05 since every tested pathway is shown, so a linear 0-1
+    # gradient spends almost all its visual range
+    # distinguishing among non-significant values and collapses every
+    # interesting (small) p-value into the same shade. A floor avoids
+    # -Inf for the rare padj that rounds to exactly 0.
+    dot_table$p_adjust_display <- pmax(dot_table$p.adjust, 1e-10)
+
+    dot_plot <- ggplot2::ggplot(dot_table, ggplot2::aes(x = x_label, y = Description, size = size_value, color = p_adjust_display)) +
         ggplot2::geom_point() +
-        ggplot2::scale_color_gradient(low = "red", high = "blue") +
+        ggplot2::scale_color_gradient(low = "red", high = "blue", transform = "log10") +
         ggplot2::scale_size_continuous(range = c(2, 9)) +
         # drop = FALSE keeps a dose with zero significant pathways as a
         # visibly empty column instead of silently vanishing from the
@@ -1584,10 +1639,15 @@ build_and_save_kegg_direction_dotplot <- function(
         ggplot2::labs(
             title = sprintf("%s KEGG Pathway Enrichment Across Doses and Experiments\n%s", compound, direction_label),
             subtitle = paste0(
-                sprintf("Significant, %s pathways (padj < %s) in at least one source\n", tolower(direction_label), alpha),
-                sprintf("Top %d shown, ranked by breadth then significance", n_pathways_shown)
+                sprintf("Every tested %s pathway; all sources' values shown regardless of significance\n", tolower(direction_label)),
+                sprintf(
+                    "Top %d shown, ranked by %s at the highest dose per source; %s",
+                    n_pathways_shown,
+                    if (pathway_rank_by == "padj") "adjusted p-value" else "effect size (fold enrichment)",
+                    size_subtitle
+                )
             ),
-            x = NULL, y = NULL, size = "Gene count", color = "Adjusted\np-value"
+            x = NULL, y = NULL, size = size_label, color = "Adjusted\np-value"
         ) +
         ggplot2::theme_bw() +
         ggplot2::theme(
@@ -1597,7 +1657,7 @@ build_and_save_kegg_direction_dotplot <- function(
         )
 
     save_csv(
-        dot_table[, c("x_label", "Description", "Count", "p.adjust")],
+        dot_table[, c("x_label", "Description", "Count", "p.adjust", "FoldEnrichment")],
         file.path(table_dir, sprintf("compare_exp_%s_kegg_dotplot_%s.csv", tolower(compound), file_tag)),
         row.names = FALSE
     )
@@ -1627,25 +1687,25 @@ build_and_save_kegg_direction_dotplot <- function(
 # Color = Adjusted p-Value -- Split Into Up- and Down-Regulated Pathways
 #===============================================================================
 #
-# Reads the already-saved, per-source, per-direction SIGNIFICANT-ONLY
-# KEGG tables run_compare_exp_rosi_ora() wrote
-# (KEGG_<source_label>_<label>_up.csv / _down.csv in
+# Reads the already-saved, per-source, per-direction DENSE (every
+# tested pathway, not just significant ones) KEGG tables
+# run_compare_exp_rosi_ora() wrote
+# (KEGG_<source_label>_<label>_up_dense.csv / _down_dense.csv in
 # results/compare_exp/<compound>/ORA_<alpha>/Tables/) -- does not rerun
 # any KEGG query. Unlike the GSEA version (R/compare_exp_gsea.R), ORA's
 # hypergeometric test has no sign of its own, so "up"/"down" here means
 # two SEPARATE enrichKEGG() foreground gene sets
-# (run_kegg_ora_padj_only_direction()), not a post-hoc split of one
-# result by a NES-like column. A missing dot for a given (pathway,
-# source) cell means that pathway wasn't significant there in that
-# direction, not that it wasn't tested.
+# (run_kegg_ora_padj_only_direction()). Every (pathway, source) cell for
+# a selected pathway is filled in, significant there or not.
 #
 # x-axis order is fixed, not alphabetical: external (if present), then
 # AMP0786 doses low-to-high, then AMP0961 doses low-to-high (per
 # get_compare_exp_source_labels()). Pathway (y-axis) set, per direction,
-# is the union of every pathway significant in at least one source,
-# ranked by how many sources it's significant in (descending) then by
-# its best p.adjust (ascending), capped at `max_pathways` to keep the
-# plot readable.
+# is every tested pathway, ranked by pathway_rank_by ("effect_size" or
+# "padj") using only that pathway's value at the HIGHEST dose per
+# source (not an average/best across every dose), tiebroken by breadth
+# then the other criterion, capped at `max_pathways` to keep the plot
+# readable.
 #===============================================================================
 
 run_compare_exp_kegg_dotplot <- function(
@@ -1655,6 +1715,14 @@ run_compare_exp_kegg_dotplot <- function(
     include_external = TRUE,
     alpha = 0.05,
     output_dir = file.path("results/compare_exp", compound, sprintf("ORA_%s", alpha)),
+    # Which criterion ranks pathways top-to-bottom (both use that
+    # pathway's value at the highest dose per source -- see
+    # highest_dose_x_labels below -- not an average/best across every
+    # dose). Cell VALUES always come from the dense (every tested
+    # pathway, not just padj < alpha) tables regardless of this choice,
+    # so every (pathway, source) cell is filled in; only which top
+    # `max_pathways` pathways get shown, and their order, differs.
+    pathway_rank_by = c("effect_size", "padj"),
     max_pathways = 40,
     figure_width = 10,
     figure_height = 9,
@@ -1663,7 +1731,9 @@ run_compare_exp_kegg_dotplot <- function(
     save_pdf = TRUE
 ) {
 
-    message(sprintf("Running %s KEGG dot plots (up/down)...", compound))
+    pathway_rank_by <- match.arg(pathway_rank_by)
+
+    message(sprintf("Running %s KEGG dot plots (up/down, ranked by %s)...", compound, pathway_rank_by))
 
     if (!requireNamespace("ggplot2", quietly = TRUE)) {
         stop("Package 'ggplot2' is required.")
@@ -1676,20 +1746,31 @@ run_compare_exp_kegg_dotplot <- function(
 
     x_levels <- vapply(source_labels, function(s) s$x_label, character(1))
 
+    # The highest-dose x_label for each source family -- the LAST entry
+    # for a given source_label, since amp0786_doses/amp0961_doses are
+    # passed low-to-high and get_compare_exp_source_labels() preserves
+    # that order; External has only one entry, so it's its own highest
+    # (and only) dose.
+    highest_dose_x_labels <- vapply(
+        split(source_labels, vapply(source_labels, function(s) s$source_label, character(1))),
+        function(grp) grp[[length(grp)]]$x_label,
+        character(1)
+    )
+
     dot_tables <- list(up = list(), down = list())
 
     for (direction in c("up", "down")) {
 
         for (src in source_labels) {
 
-            f <- file.path(table_dir, sprintf("KEGG_%s_%s_%s.csv", src$source_label, src$label, direction))
+            f_dense <- file.path(table_dir, sprintf("KEGG_%s_%s_%s_dense.csv", src$source_label, src$label, direction))
 
-            if (!file.exists(f)) {
-                warning("Missing KEGG result file (run run_compare_exp_rosi_ora() first?), skipping: ", f)
+            if (!file.exists(f_dense)) {
+                warning("Missing dense KEGG result file (run run_compare_exp_rosi_ora() first?), skipping: ", f_dense)
                 next
             }
 
-            result_df <- utils::read.csv(f)
+            result_df <- utils::read.csv(f_dense)
 
             if (nrow(result_df) == 0) {
                 next
@@ -1700,6 +1781,7 @@ run_compare_exp_kegg_dotplot <- function(
                 Description = result_df$Description,
                 Count = result_df$Count,
                 p.adjust = result_df$p.adjust,
+                FoldEnrichment = result_df$FoldEnrichment,
                 stringsAsFactors = FALSE
             )
 
@@ -1708,23 +1790,27 @@ run_compare_exp_kegg_dotplot <- function(
     }
 
     if (length(dot_tables$up) == 0 && length(dot_tables$down) == 0) {
-        stop("No significant directional KEGG results found for any source of ", compound, " -- nothing to plot.")
+        stop("No directional KEGG results found for any source of ", compound, " -- nothing to plot.")
     }
 
     dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
     dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 
-    up_table <- if (length(dot_tables$up) > 0) do.call(rbind, dot_tables$up) else data.frame(x_label = character(0), Description = character(0), Count = integer(0), p.adjust = numeric(0))
-    down_table <- if (length(dot_tables$down) > 0) do.call(rbind, dot_tables$down) else data.frame(x_label = character(0), Description = character(0), Count = integer(0), p.adjust = numeric(0))
+    up_table <- if (length(dot_tables$up) > 0) do.call(rbind, dot_tables$up) else data.frame(x_label = character(0), Description = character(0), Count = integer(0), p.adjust = numeric(0), FoldEnrichment = numeric(0))
+    down_table <- if (length(dot_tables$down) > 0) do.call(rbind, dot_tables$down) else data.frame(x_label = character(0), Description = character(0), Count = integer(0), p.adjust = numeric(0), FoldEnrichment = numeric(0))
+
+    rank_suffix <- paste0("_by_", pathway_rank_by)
 
     up_result <- build_and_save_kegg_direction_dotplot(
-        up_table, x_levels, compound, alpha, "Up-Regulated", "up",
-        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+        up_table, x_levels, compound, alpha, "Up-Regulated", paste0("up", rank_suffix),
+        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+        pathway_rank_by = pathway_rank_by, highest_dose_x_labels = highest_dose_x_labels
     )
 
     down_result <- build_and_save_kegg_direction_dotplot(
-        down_table, x_levels, compound, alpha, "Down-Regulated", "down",
-        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+        down_table, x_levels, compound, alpha, "Down-Regulated", paste0("down", rank_suffix),
+        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+        pathway_rank_by = pathway_rank_by, highest_dose_x_labels = highest_dose_x_labels
     )
 
     message(sprintf("%s KEGG dot plots (up/down) complete.", compound))

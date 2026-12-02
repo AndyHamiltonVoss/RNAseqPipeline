@@ -110,16 +110,21 @@ config <- list(
     #---------------------------------------------------------------------------
 
     # Design-aware (edgeR::filterByExpr(), see DGE_pipeline.R/R/io.R)
-    # instead of the pipeline's default flat "raw count >= minimum_counts
-    # in >= minimum_samples" rule -- a gene only needs to clear a
-    # library-size-adjusted (CPM) bar in ONE group (Control/MRL24_100nM/
-    # Rosi_1000nM), not uniformly across all 42 samples. This drops
-    # genes with low expression in every group while keeping genes that
-    # are near-silent in Control but consistently expressed in a drug
-    # group, instead of letting apeglm shrinkage sort them out after the
-    # fact (see this session's investigation into weakly-shrunk,
-    # low-baseMean genes).
+    # instead of the pipeline's default flat "raw count >=
+    # minimum_counts in >= minimum_samples" rule -- a gene only needs to
+    # clear a library-size-adjusted (CPM) bar in ONE group (Control/
+    # MRL24_100nM/Rosi_1000nM), not uniformly across all 42 samples.
+    # Reconsidered against a flat CPM rule and a flat mean-reads rule on
+    # the actual data (see R/compare_exp_gene_filter.R's header for the
+    # comparison); filterByExpr was the original choice and is back as
+    # the default here.
     gene_filter_method = "filterByExpr",
+
+    # Unused while gene_filter_method = "filterByExpr" is set, kept for
+    # anyone who switches to the "cpm" alternative.
+    gene_filter_min_cpm = 1,
+
+    gene_filter_min_fraction = 0.5,
 
     # Unused while gene_filter_method = "filterByExpr" is set, kept for
     # anyone who switches back to the default flat-threshold filter.
@@ -204,7 +209,10 @@ config <- list(
 
     run_gsea_lfc_compound_correlation = FALSE,
 
-    run_gsea_dense = FALSE,
+    # Needed so run_compare_exp_gsea_kegg_dotplot()'s "Pooled" column
+    # has a dense (every tested pathway) source to read when
+    # require_significant = FALSE.
+    run_gsea_dense = TRUE,
 
     run_gsea_dense_compound_correlation = FALSE,
 

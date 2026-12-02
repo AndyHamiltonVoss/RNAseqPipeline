@@ -13,7 +13,7 @@
 #   restriction and results/AMP0786_AMP0961/ use), so the three sets are
 #   directly comparable (no dose confound). The external published-paper
 #   source is deliberately excluded (per request) -- it has no raw
-#   counts available (see R/compare_exp_filterexpr.R's header for the
+#   counts available (see R/compare_exp_gene_filter.R's header for the
 #   same caveat elsewhere in this module).
 #
 #   Reuses build_method_venn() (R/venn_diagrams.R,
@@ -93,7 +93,7 @@ run_compare_exp_dge_venn <- function(
     pooled_group <- paste0(compound, "_", shared_dose)
 
     # No raw counts available for the external published-paper source
-    # (see R/compare_exp_filterexpr.R's header for the same caveat
+    # (see R/compare_exp_gene_filter.R's header for the same caveat
     # elsewhere), and it was dropped from this Venn per request -- just
     # the 3 internal sources, all ENSEMBL-keyed already.
     source_specs <- list(

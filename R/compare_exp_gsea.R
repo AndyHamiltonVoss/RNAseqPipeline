@@ -228,10 +228,14 @@ get_compare_exp_gsea_sources <- function(
     amp0961_dir = "results/AMP0961/DESeq2/Tables",
     include_external = TRUE,
     rank_by = c("log2FoldChange", "stat"),
-    # See R/compare_exp_filterexpr.R's header -- restricts each AMP0786/
-    # AMP0961 source's ranked gene vector to the edgeR::filterByExpr()-
-    # passing genes for its own (dose vs. own DMSO/Control) contrast.
-    apply_filterexpr = TRUE
+    # See R/compare_exp_gene_filter.R's header -- restricts each
+    # AMP0786/AMP0961 source's ranked gene vector to the
+    # edgeR::filterByExpr()-passing genes for its own (dose vs. own
+    # DMSO/Control) contrast.
+    apply_gene_filter = TRUE,
+    # When set, saves the kept-gene table for each AMP0786/AMP0961
+    # source to <gene_filter_save_dir>/gene_filter_kept_genes_<source>_<label>.csv.
+    gene_filter_save_dir = NULL
 ) {
 
     rank_by <- match.arg(rank_by)
@@ -262,7 +266,7 @@ get_compare_exp_gsea_sources <- function(
 
     }
 
-    if (length(amp0786_doses) > 0 && apply_filterexpr) {
+    if (length(amp0786_doses) > 0 && apply_gene_filter) {
         amp0786_raw <- get_amp0786_raw_counts_cached()
     }
 
@@ -277,9 +281,10 @@ get_compare_exp_gsea_sources <- function(
 
         results_table <- utils::read.csv(f)
 
-        if (apply_filterexpr) {
-            results_table <- restrict_source_to_filterexpr(
-                results_table, "gene", amp0786_raw, "DMSO", paste0(compound, "_", dose)
+        if (apply_gene_filter) {
+            results_table <- restrict_source_to_gene_filter(
+                results_table, "gene", amp0786_raw, "DMSO", paste0(compound, "_", dose),
+                save_dir = gene_filter_save_dir, save_label = paste0("AMP0786_", compound, "_", dose)
             )
         }
 
@@ -291,7 +296,7 @@ get_compare_exp_gsea_sources <- function(
 
     }
 
-    if (length(amp0961_doses) > 0 && apply_filterexpr) {
+    if (length(amp0961_doses) > 0 && apply_gene_filter) {
         amp0961_raw <- get_amp0961_raw_counts_cached()
     }
 
@@ -306,9 +311,10 @@ get_compare_exp_gsea_sources <- function(
 
         results_table <- utils::read.csv(f)
 
-        if (apply_filterexpr) {
-            results_table <- restrict_source_to_filterexpr(
-                results_table, "gene", amp0961_raw, "Control", paste0(compound, "_", dose)
+        if (apply_gene_filter) {
+            results_table <- restrict_source_to_gene_filter(
+                results_table, "gene", amp0961_raw, "Control", paste0(compound, "_", dose),
+                save_dir = gene_filter_save_dir, save_label = paste0("AMP0961_", compound, "_", dose)
             )
         }
 
@@ -372,7 +378,10 @@ run_compare_exp_gsea <- function(
 
     gsea_config <- make_gsea_config_stub(alpha, figure_width, figure_height, figure_dpi, save_png, save_pdf)
 
-    sources <- get_compare_exp_gsea_sources(compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external, rank_by)
+    sources <- get_compare_exp_gsea_sources(
+        compound, amp0786_doses, amp0961_doses, external_path, amp0786_dir, amp0961_dir, include_external, rank_by,
+        gene_filter_save_dir = table_dir
+    )
 
     summary_rows <- list()
 
@@ -892,7 +901,8 @@ run_compare_exp_gsea_updown_gene_counts <- function(
 
 build_and_save_gsea_direction_dotplot <- function(
     dot_table, x_levels, compound, alpha, direction_label, file_tag,
-    table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+    table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+    pathway_rank_by = "effect_size", highest_dose_x_labels = x_levels
 ) {
 
     if (nrow(dot_table) == 0) {
@@ -900,17 +910,32 @@ build_and_save_gsea_direction_dotplot <- function(
         return(NULL)
     }
 
-    n_sources_by_pathway <- tapply(dot_table$x_label, dot_table$Description, function(x) length(unique(x)))
-    best_p_by_pathway <- tapply(dot_table$p.adjust, dot_table$Description, min)
+    # Ranked using only each pathway's value at the HIGHEST-dose column
+    # for each source family (see highest_dose_x_labels in
+    # run_compare_exp_gsea_kegg_dotplot()), not an average/best across
+    # every dose -- a pathway that's only strong/significant at a low,
+    # sub-saturating dose shouldn't outrank one that's strong/
+    # significant at the highest dose tested. n_sources/the other
+    # criterion are tiebreakers at that same subset of columns.
+    ranking_rows <- dot_table[dot_table$x_label %in% highest_dose_x_labels, ]
+
+    best_effect_by_pathway <- tapply(abs(ranking_rows$NES), ranking_rows$Description, max)
+    n_sources_by_pathway <- tapply(ranking_rows$x_label, ranking_rows$Description, function(x) length(unique(x)))
+    best_p_by_pathway <- tapply(ranking_rows$p.adjust, ranking_rows$Description, min)
 
     pathway_summary <- data.frame(
         Description = names(n_sources_by_pathway),
+        best_effect = best_effect_by_pathway[names(n_sources_by_pathway)],
         n_sources = as.integer(n_sources_by_pathway),
         best_p = best_p_by_pathway[names(n_sources_by_pathway)],
         stringsAsFactors = FALSE
     )
 
-    pathway_summary <- pathway_summary[order(-pathway_summary$n_sources, pathway_summary$best_p), ]
+    pathway_summary <- if (pathway_rank_by == "padj") {
+        pathway_summary[order(pathway_summary$best_p, -pathway_summary$n_sources, -pathway_summary$best_effect), ]
+    } else {
+        pathway_summary[order(-pathway_summary$best_effect, -pathway_summary$n_sources, pathway_summary$best_p), ]
+    }
 
     selected_pathways <- utils::head(pathway_summary$Description, max_pathways)
 
@@ -921,18 +946,37 @@ build_and_save_gsea_direction_dotplot <- function(
 
     n_pathways_shown <- length(selected_pathways)
 
-    dot_plot <- ggplot2::ggplot(dot_table, ggplot2::aes(x = x_label, y = Description, size = Count, color = p.adjust)) +
+    # Always sized by effect size (|NES|), not leading-edge gene count,
+    # since effect size is already the primary ranking criterion above.
+    dot_table$size_value <- abs(dot_table$NES)
+    size_label <- "Effect size\n(|NES|)"
+    size_subtitle <- "size = effect size (|NES|)"
+
+    # Color on a log10 scale, not linear: most cells sit at padj well
+    # above 0.05 since every tested pathway is shown, so a linear 0-1
+    # gradient spends almost all its visual range
+    # distinguishing among non-significant values and collapses every
+    # interesting (small) p-value into the same shade. A floor avoids
+    # -Inf for the rare padj that rounds to exactly 0.
+    dot_table$p_adjust_display <- pmax(dot_table$p.adjust, 1e-10)
+
+    dot_plot <- ggplot2::ggplot(dot_table, ggplot2::aes(x = x_label, y = Description, size = size_value, color = p_adjust_display)) +
         ggplot2::geom_point() +
-        ggplot2::scale_color_gradient(low = "red", high = "blue") +
+        ggplot2::scale_color_gradient(low = "red", high = "blue", transform = "log10") +
         ggplot2::scale_size_continuous(range = c(2, 9)) +
         ggplot2::scale_x_discrete(drop = FALSE) +
         ggplot2::labs(
             title = sprintf("%s GSEA KEGG Pathway Enrichment Across Doses and Experiments\n%s", compound, direction_label),
             subtitle = paste0(
-                sprintf("Significant, %s pathways (padj < %s, NES %s 0) in at least one source\n", tolower(direction_label), alpha, if (file_tag == "up") ">" else "<"),
-                sprintf("Top %d shown, ranked by breadth then significance; size = leading-edge gene count", n_pathways_shown)
+                sprintf("Every tested %s pathway (NES %s 0); all sources' values shown regardless of significance\n", tolower(direction_label), if (startsWith(file_tag, "up")) ">" else "<"),
+                sprintf(
+                    "Top %d shown, ranked by %s at the highest dose per source; %s",
+                    n_pathways_shown,
+                    if (pathway_rank_by == "padj") "adjusted p-value" else "effect size (|NES|)",
+                    size_subtitle
+                )
             ),
-            x = NULL, y = NULL, size = "Leading-edge\ngene count", color = "Adjusted\np-value"
+            x = NULL, y = NULL, size = size_label, color = "Adjusted\np-value"
         ) +
         ggplot2::theme_bw() +
         ggplot2::theme(
@@ -1008,6 +1052,18 @@ run_compare_exp_gsea_kegg_dotplot <- function(
     # any other compound just skips it, no error.
     include_amp0786_amp0961_pooled = TRUE,
     amp0786_amp0961_dir = "results/AMP0786_AMP0961",
+    # Which criterion ranks pathways top-to-bottom (both use that
+    # pathway's value at the highest dose per source -- see
+    # highest_dose_x_labels below -- not an average/best across every
+    # dose). Cell VALUES always come from the dense (every tested
+    # pathway, not just padj < alpha) tables regardless of this choice
+    # (the pooled column's dense source is a separate directory,
+    # GSEA_Dense/GSEA_LFC_Dense, matching R/gsea.R's own dense-output
+    # convention for the main pipeline -- requires
+    # config_AMP0786_AMP0961.R's run_gsea_dense = TRUE to exist), so
+    # every (pathway, source) cell is filled in; only which top
+    # `max_pathways` pathways get shown, and their order, differs.
+    pathway_rank_by = c("effect_size", "padj"),
     max_pathways = 40,
     figure_width = 10,
     figure_height = 9,
@@ -1017,8 +1073,12 @@ run_compare_exp_gsea_kegg_dotplot <- function(
 ) {
 
     rank_by <- match.arg(rank_by)
+    pathway_rank_by <- match.arg(pathway_rank_by)
 
-    message(sprintf("Running %s GSEA KEGG dot plots (up/down, ranked by %s)...", compound, rank_by))
+    message(sprintf(
+        "Running %s GSEA KEGG dot plots (up/down, ranked by %s, GSEA rank_by %s)...",
+        compound, pathway_rank_by, rank_by
+    ))
 
     if (!requireNamespace("ggplot2", quietly = TRUE)) {
         stop("Package 'ggplot2' is required.")
@@ -1031,18 +1091,31 @@ run_compare_exp_gsea_kegg_dotplot <- function(
 
     x_levels <- vapply(source_labels, function(s) s$x_label, character(1))
 
+    # The highest-dose x_label for each source family -- the LAST entry
+    # for a given source_label, since amp0786_doses/amp0961_doses are
+    # passed low-to-high and get_compare_exp_source_labels() preserves
+    # that order; External has only one entry, so it's its own highest
+    # (and only) dose. The Pooled column (added below, if present) is
+    # also added directly -- it's a single dose per compound, so it's
+    # inherently its own highest too.
+    highest_dose_x_labels <- vapply(
+        split(source_labels, vapply(source_labels, function(s) s$source_label, character(1))),
+        function(grp) grp[[length(grp)]]$x_label,
+        character(1)
+    )
+
     rows <- list()
 
     for (src in source_labels) {
 
-        f <- file.path(table_dir, sprintf("GSEA_KEGG_%s_%s.csv", src$source_label, src$label))
+        f_dense <- file.path(table_dir, sprintf("GSEA_KEGG_%s_%s_dense.csv", src$source_label, src$label))
 
-        if (!file.exists(f)) {
-            warning("Missing GSEA KEGG result file (run run_compare_exp_gsea() first?), skipping: ", f)
+        if (!file.exists(f_dense)) {
+            warning("Missing dense GSEA KEGG result file (run run_compare_exp_gsea() first?), skipping: ", f_dense)
             next
         }
 
-        result_df <- utils::read.csv(f)
+        result_df <- utils::read.csv(f_dense)
 
         if (nrow(result_df) == 0) {
             next
@@ -1079,21 +1152,24 @@ run_compare_exp_gsea_kegg_dotplot <- function(
 
         } else {
 
-            pooled_subdir <- if (rank_by == "stat") "GSEA" else "GSEA_LFC"
-            pooled_f <- file.path(amp0786_amp0961_dir, pooled_subdir, "KEGG", "Tables", sprintf("GSEA_KEGG_%s.csv", pooled_group))
+            # Values always from the dense source, same reasoning as
+            # the main loop above.
+            pooled_dense_subdir <- if (rank_by == "stat") "GSEA_Dense" else "GSEA_LFC_Dense"
+            pooled_dense_f <- file.path(amp0786_amp0961_dir, pooled_dense_subdir, "KEGG", "Tables", sprintf("GSEA_KEGG_%s.csv", pooled_group))
             pooled_x_label <- sprintf("Pooled\n%s", pooled_group)
 
-            if (!file.exists(pooled_f)) {
+            if (!file.exists(pooled_dense_f)) {
 
-                warning("Missing AMP0786_AMP0961 pooled GSEA KEGG result file, skipping: ", pooled_f)
+                warning("Missing AMP0786_AMP0961 pooled dense GSEA KEGG result file, skipping: ", pooled_dense_f)
 
             } else {
 
-                pooled_df <- utils::read.csv(pooled_f)
+                pooled_df <- utils::read.csv(pooled_dense_f)
 
                 if (nrow(pooled_df) > 0) {
 
                     x_levels <- c(x_levels, pooled_x_label)
+                    highest_dose_x_labels <- c(highest_dose_x_labels, pooled_x_label)
                     figure_width <- figure_width + 1.2
 
                     pooled_leading_edge_count <- vapply(
@@ -1120,7 +1196,7 @@ run_compare_exp_gsea_kegg_dotplot <- function(
     }
 
     if (length(rows) == 0) {
-        stop("No significant GSEA KEGG results found for any source of ", compound, " -- nothing to plot.")
+        stop("No GSEA KEGG results found for any source of ", compound, " -- nothing to plot.")
     }
 
     dot_table <- do.call(rbind, rows)
@@ -1128,14 +1204,18 @@ run_compare_exp_gsea_kegg_dotplot <- function(
     dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
     dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 
+    rank_suffix <- paste0("_by_", pathway_rank_by)
+
     up_result <- build_and_save_gsea_direction_dotplot(
-        dot_table[dot_table$NES > 0, ], x_levels, compound, alpha, "Up-Regulated", "up",
-        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+        dot_table[dot_table$NES > 0, ], x_levels, compound, alpha, "Up-Regulated", paste0("up", rank_suffix),
+        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+        pathway_rank_by = pathway_rank_by, highest_dose_x_labels = highest_dose_x_labels
     )
 
     down_result <- build_and_save_gsea_direction_dotplot(
-        dot_table[dot_table$NES < 0, ], x_levels, compound, alpha, "Down-Regulated", "down",
-        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf
+        dot_table[dot_table$NES < 0, ], x_levels, compound, alpha, "Down-Regulated", paste0("down", rank_suffix),
+        table_dir, figure_dir, max_pathways, figure_width, figure_height, figure_dpi, save_png, save_pdf,
+        pathway_rank_by = pathway_rank_by, highest_dose_x_labels = highest_dose_x_labels
     )
 
     message(sprintf("%s GSEA KEGG dot plots (up/down) complete.", compound))
