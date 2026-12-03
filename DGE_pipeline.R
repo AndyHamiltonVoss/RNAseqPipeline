@@ -38,6 +38,8 @@ source("R/dose_response.R")
 source("R/ercc_dose_heatmap.R")
 source("R/de_gene_heatmap.R")
 source("R/compound_similarity.R")
+source("R/compound_jaccard_size_disparity.R")
+source("R/compound_unique_from_min.R")
 source("R/venn_diagrams.R")
 source("R/compound_venn.R")
 source("R/ligand_group_venn.R")
@@ -56,6 +58,7 @@ source("R/gsva_compound_correlation.R")
 source("R/pathway_downregulation_skew.R")
 source("R/gene_expression_skew.R")
 source("R/gene_rank_overlap.R")
+source("R/compound_jaccard_rank_summary.R")
 source("R/gene_vs_pathway_correlation_comparison.R")
 source("R/pathway_consensus_correlation.R")
 source("R/logging.R")
@@ -363,6 +366,48 @@ if (isTRUE(config$run_deseq2) && isTRUE(config$run_compound_similarity)) {
 }
 
 #===============================================================================
+# Run Compound Jaccard vs. Gene-Set-Size Disparity Diagnostic
+#===============================================================================
+#
+# See R/compound_jaccard_size_disparity.R header: tests whether low
+# pairwise Jaccard overlap is explainable by gene-set-size disparity
+# between the two compounds, rather than genuinely different biology.
+# Reads compound_similarity's and de_gene_heatmap's already-saved CSVs
+# from disk, so both of those must have already run.
+#===============================================================================
+
+if (
+    isTRUE(config$run_deseq2) && isTRUE(config$run_de_gene_heatmap) &&
+    isTRUE(config$run_compound_similarity) &&
+    isTRUE(config$run_compound_jaccard_size_disparity)
+) {
+
+    compound_jaccard_size_disparity_results <- run_compound_jaccard_size_disparity(
+        config = config
+    )
+
+}
+
+#===============================================================================
+# Run Compound Unique-Genes-Relative-to-Smaller-Set Diagnostic
+#===============================================================================
+#
+# See R/compound_unique_from_min.R header: for every compound pair, how
+# many genes in the SMALLER significant gene set are not shared with the
+# larger one -- a low value means the smaller set is nearly a subset of
+# the larger one (size-artifact signature); a high value means even the
+# smaller set is mostly distinct, regardless of size.
+#===============================================================================
+
+if (isTRUE(config$run_deseq2) && isTRUE(config$run_compound_unique_from_min)) {
+
+    compound_unique_from_min_results <- run_compound_unique_from_min(
+        config = config
+    )
+
+}
+
+#===============================================================================
 # Run Gene Expression Skew Diagnostic
 #===============================================================================
 
@@ -387,6 +432,27 @@ if (isTRUE(config$run_deseq2) && isTRUE(config$run_gene_expression_skew)) {
 if (isTRUE(config$run_deseq2) && isTRUE(config$run_gene_rank_overlap)) {
 
     gene_rank_overlap_results <- run_gene_rank_overlap(
+        config = config
+    )
+
+}
+
+#===============================================================================
+# Run Compound Jaccard Rank Summary
+#===============================================================================
+#
+# See R/compound_jaccard_rank_summary.R header: summarizes
+# gene_rank_overlap's already-saved N-fixed Jaccard matrix into a
+# per-compound mean-Jaccard-to-others ranking. Reads gene_rank_overlap's
+# already-saved CSVs from disk, so that must have already run.
+#===============================================================================
+
+if (
+    isTRUE(config$run_deseq2) && isTRUE(config$run_gene_rank_overlap) &&
+    isTRUE(config$run_compound_jaccard_rank_summary)
+) {
+
+    compound_jaccard_rank_summary_results <- run_compound_jaccard_rank_summary(
         config = config
     )
 

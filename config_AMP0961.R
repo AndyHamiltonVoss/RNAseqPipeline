@@ -135,11 +135,28 @@ config <- list(
 
     run_compound_similarity = TRUE,
 
+    # See R/compound_jaccard_size_disparity.R header: tests whether low
+    # pairwise Jaccard overlap is explainable by gene-set-size disparity
+    # between the two compounds, rather than genuinely different
+    # biology.
+    run_compound_jaccard_size_disparity = TRUE,
+
+    # See R/compound_unique_from_min.R header: for every compound pair,
+    # how many genes in the smaller significant gene set are not shared
+    # with the larger one -- complements the size-disparity diagnostic
+    # above with a heatmap view.
+    run_compound_unique_from_min = TRUE,
+
     run_gene_expression_skew = TRUE,
 
     # See R/gene_rank_overlap.R header: cross-compound Jaccard overlap of
     # top-N ranked up/down genes, swept across N.
     run_gene_rank_overlap = TRUE,
+
+    # See R/compound_jaccard_rank_summary.R header: per-compound mean
+    # Jaccard (vs. all other compounds) at the N-fixed, size-confound-
+    # free overlap -- which specific compounds are most/least distinct.
+    run_compound_jaccard_rank_summary = TRUE,
 
     run_ligand_group_venn = TRUE,
 

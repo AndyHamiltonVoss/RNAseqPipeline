@@ -1108,6 +1108,280 @@ run_compare_exp_updown_gene_counts <- function(
 }
 
 #===============================================================================
+# Bar Chart: Number of Significant KEGG Pathways per Source/Dose,
+# Split Up- vs. Down-Regulated
+#===============================================================================
+#
+# Counts rows in the already-saved, per-source, per-direction
+# SIGNIFICANT-ONLY KEGG tables run_compare_exp_rosi_ora() wrote
+# (KEGG_<source_label>_<label>_up.csv / _down.csv in
+# results/compare_exp/<compound>/ORA_<alpha>/Tables/) -- does not rerun
+# any KEGG query. A direct count of "how many pathways cleared padj <
+# alpha," independent of run_compare_exp_kegg_dotplot()'s max_pathways
+# cap or its ranking criterion -- answers "is one source really more
+# enriched than another" without being limited by what fits on a
+# dotplot.
+#===============================================================================
+
+run_compare_exp_kegg_significant_pathway_counts <- function(
+    compound = "Rosi",
+    amp0786_doses = c("1nM", "10nM", "100nM", "1000nM"),
+    amp0961_doses = c("0.125nM", "2.5nM", "50nM", "1000nM"),
+    include_external = TRUE,
+    alpha = 0.05,
+    output_dir = file.path("results/compare_exp", compound, sprintf("ORA_%s", alpha)),
+    figure_width = 9,
+    figure_height = 6,
+    figure_dpi = 600,
+    save_png = TRUE,
+    save_pdf = TRUE
+) {
+
+    message(sprintf("Running %s significant KEGG pathway counts...", compound))
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package 'ggplot2' is required.")
+    }
+
+    table_dir <- file.path(output_dir, "Tables")
+    figure_dir <- file.path(output_dir, "Figures")
+
+    source_labels <- get_compare_exp_source_labels(compound, amp0786_doses, amp0961_doses, include_external)
+
+    x_levels <- vapply(source_labels, function(s) s$x_label, character(1))
+
+    count_pathways <- function(src, direction) {
+
+        f <- file.path(table_dir, sprintf("KEGG_%s_%s_%s.csv", src$source_label, src$label, direction))
+
+        if (!file.exists(f)) {
+            warning("Missing significant KEGG result file (run run_compare_exp_rosi_ora() first?), skipping: ", f)
+            return(NA_integer_)
+        }
+
+        nrow(utils::read.csv(f))
+
+    }
+
+    count_table <- data.frame(
+        x_label = x_levels,
+        n_up = vapply(source_labels, count_pathways, integer(1), direction = "up"),
+        n_down = vapply(source_labels, count_pathways, integer(1), direction = "down"),
+        stringsAsFactors = FALSE
+    )
+
+    dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+    dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+    save_csv(
+        count_table,
+        file.path(table_dir, sprintf("compare_exp_%s_kegg_significant_pathway_counts.csv", tolower(compound))),
+        row.names = FALSE
+    )
+
+    #===========================================================================
+    # Grouped Bar Chart
+    #===========================================================================
+
+    long_table <- rbind(
+        data.frame(x_label = count_table$x_label, direction = "Up", n = count_table$n_up, stringsAsFactors = FALSE),
+        data.frame(x_label = count_table$x_label, direction = "Down", n = count_table$n_down, stringsAsFactors = FALSE)
+    )
+
+    long_table$x_label <- factor(long_table$x_label, levels = x_levels)
+    long_table$direction <- factor(long_table$direction, levels = c("Down", "Up"))
+
+    bar_plot <- ggplot2::ggplot(long_table, ggplot2::aes(x = x_label, y = n, fill = direction)) +
+        ggplot2::geom_col(position = ggplot2::position_dodge(width = 0.75), width = 0.65) +
+        ggplot2::scale_fill_manual(values = c(Up = "darkorange", Down = "steelblue")) +
+        ggplot2::labs(
+            title = sprintf("%s: Number of Significant KEGG Pathways per Source", compound),
+            subtitle = sprintf("Pathways with padj < %.2f, per source/dose", alpha),
+            x = NULL, y = "Number of significant pathways", fill = "Direction"
+        ) +
+        ggplot2::theme_bw() +
+        ggplot2::theme(
+            axis.text.x = ggplot2::element_text(size = 8),
+            plot.margin = ggplot2::margin(t = 5, r = 5, b = 5, l = 15)
+        )
+
+    if (isTRUE(save_png)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, sprintf("Compare_exp_%s_kegg_significant_pathway_counts.png", tolower(compound))),
+            plot = bar_plot, width = figure_width, height = figure_height, dpi = figure_dpi
+        )
+    }
+
+    if (isTRUE(save_pdf)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, sprintf("Compare_exp_%s_kegg_significant_pathway_counts.pdf", tolower(compound))),
+            plot = bar_plot, width = figure_width, height = figure_height
+        )
+    }
+
+    message(sprintf("%s significant KEGG pathway counts complete.", compound))
+
+    list(count_table = count_table, bar_plot = bar_plot)
+
+}
+
+#===============================================================================
+# Bar Chart: the ORA "Dilution" Effect -- Total DEGs vs. a Few
+# Pathways' Own Overlap Count, Across Doses
+#===============================================================================
+#
+# Illustrates why a source's number of SIGNIFICANT KEGG pathways
+# (run_compare_exp_kegg_significant_pathway_counts()) can fall even as
+# its own total DEG count rises with dose: KEGG ORA's hypergeometric
+# test scores a pathway on how much its own overlap (Count) exceeds
+# what's expected given the CURRENT foreground size, not on the
+# foreground's absolute size. If a pathway's overlap stays roughly flat
+# while the foreground keeps growing (new DEGs landing mostly outside
+# that pathway -- a broader, less pathway-concentrated response at
+# higher doses), its GeneRatio and fold enrichment shrink and it can
+# drop below padj < alpha, even though nothing about its own genes
+# changed.
+#
+# Reads the already-saved DENSE (every tested pathway) KEGG table for
+# each dose (KEGG_<source_label>_<compound>_<dose>_<direction>_dense.csv
+# in results/compare_exp/<compound>/ORA_<alpha>/Tables/) -- does not
+# rerun any KEGG query. The pathways tracked are whichever were
+# significant (padj < alpha) at the LOWEST dose given, ranked by that
+# dose's own padj, capped at `top_n_pathways` -- the point is to watch
+# a fixed, early-significant set of pathways' overlap counts hold still
+# while the total foreground moves, not to re-select which pathways to
+# track at every dose.
+#===============================================================================
+
+run_compare_exp_kegg_dilution_plot <- function(
+    compound = "Rosi",
+    source_label = "AMP0786",
+    doses = c("1nM", "10nM", "100nM", "1000nM"),
+    direction = c("up", "down"),
+    alpha = 0.05,
+    top_n_pathways = 3,
+    output_dir = file.path("results/compare_exp", compound, sprintf("ORA_%s", alpha)),
+    figure_width = 9,
+    figure_height = 6,
+    figure_dpi = 600,
+    save_png = TRUE,
+    save_pdf = TRUE
+) {
+
+    direction <- match.arg(direction)
+
+    message(sprintf("Running %s %s KEGG ORA dilution plot (%s)...", compound, source_label, direction))
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package 'ggplot2' is required.")
+    }
+
+    table_dir <- file.path(output_dir, "Tables")
+    figure_dir <- file.path(output_dir, "Figures")
+
+    lowest_dose <- doses[1]
+
+    sig_f <- file.path(table_dir, sprintf("KEGG_%s_%s_%s_%s.csv", source_label, compound, lowest_dose, direction))
+
+    if (!file.exists(sig_f)) {
+        stop("Missing significant KEGG result file for the lowest dose (run run_compare_exp_rosi_ora() first?): ", sig_f)
+    }
+
+    sig_df <- utils::read.csv(sig_f)
+    sig_df <- sig_df[order(sig_df$p.adjust), ]
+
+    tracked_pathways <- utils::head(unique(sig_df$Description), top_n_pathways)
+
+    if (length(tracked_pathways) == 0) {
+        stop("No significant ", direction, " pathways at ", lowest_dose, " for ", compound, " ", source_label, " -- nothing to track.")
+    }
+
+    rows <- list()
+
+    for (dose in doses) {
+
+        f_dense <- file.path(table_dir, sprintf("KEGG_%s_%s_%s_%s_dense.csv", source_label, compound, dose, direction))
+
+        if (!file.exists(f_dense)) {
+            warning("Missing dense KEGG result file, skipping dose: ", f_dense)
+            next
+        }
+
+        dense_df <- utils::read.csv(f_dense)
+
+        if (nrow(dense_df) == 0) {
+            next
+        }
+
+        # GeneRatio's denominator ("k/n") is the foreground (selected
+        # DEG) size for this dose/direction -- identical for every row
+        # in this dose's table, so the first row's value is enough.
+        n_foreground <- as.integer(sub("^[0-9]+/", "", dense_df$GeneRatio[1]))
+
+        rows[[length(rows) + 1]] <- data.frame(
+            dose = dose, series = sprintf("All %s-regulated DEGs", direction), n = n_foreground,
+            stringsAsFactors = FALSE
+        )
+
+        for (pathway in tracked_pathways) {
+
+            match_row <- dense_df[dense_df$Description == pathway, ]
+
+            count_value <- if (nrow(match_row) > 0) match_row$Count[1] else 0L
+
+            rows[[length(rows) + 1]] <- data.frame(dose = dose, series = pathway, n = count_value, stringsAsFactors = FALSE)
+
+        }
+
+    }
+
+    plot_table <- do.call(rbind, rows)
+
+    dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+    dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+    save_csv(
+        plot_table,
+        file.path(table_dir, sprintf("compare_exp_%s_%s_kegg_dilution_%s.csv", tolower(compound), tolower(source_label), direction)),
+        row.names = FALSE
+    )
+
+    plot_table$dose <- factor(plot_table$dose, levels = doses)
+
+    series_levels <- c(sprintf("All %s-regulated DEGs", direction), tracked_pathways)
+    plot_table$series <- factor(plot_table$series, levels = series_levels)
+
+    bar_plot <- ggplot2::ggplot(plot_table, ggplot2::aes(x = dose, y = n, fill = series)) +
+        ggplot2::geom_col(position = ggplot2::position_dodge(width = 0.75), width = 0.7) +
+        ggplot2::labs(
+            title = sprintf("%s %s: ORA Dilution Effect (%s)", compound, source_label, direction),
+            subtitle = "Total DEGs grow with dose while individual pathways' own gene overlap stays flat,\nso each pathway becomes a shrinking share of an ever-larger foreground",
+            x = "Dose", y = "Number of genes", fill = NULL
+        ) +
+        ggplot2::theme_bw() +
+        ggplot2::theme(legend.position = "bottom", legend.direction = "vertical")
+
+    if (isTRUE(save_png)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, sprintf("Compare_exp_%s_%s_kegg_dilution_%s.png", tolower(compound), tolower(source_label), direction)),
+            plot = bar_plot, width = figure_width, height = figure_height, dpi = figure_dpi
+        )
+    }
+
+    if (isTRUE(save_pdf)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, sprintf("Compare_exp_%s_%s_kegg_dilution_%s.pdf", tolower(compound), tolower(source_label), direction)),
+            plot = bar_plot, width = figure_width, height = figure_height
+        )
+    }
+
+    message(sprintf("%s %s KEGG ORA dilution plot complete.", compound, source_label))
+
+    list(plot_table = plot_table, bar_plot = bar_plot)
+
+}
+
+#===============================================================================
 # Build Top-Dose Sources for Every AMP0961 Compound -- the "Different
 # Drug" Null Baseline for the Concordance Proof
 #===============================================================================
