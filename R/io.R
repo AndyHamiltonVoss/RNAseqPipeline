@@ -232,6 +232,33 @@ filter_low_counts_cpm <- function(counts, min_cpm = 1, min_fraction = 0.5) {
 }
 
 #===============================================================================
+# Filter Low Count Genes by Mean Read Count Across All Samples
+#===============================================================================
+#
+# The simplest possible rule: keep a gene if its raw-count mean across
+# every sample (not CPM/library-size-normalized like filter_low_counts_cpm(),
+# and not a per-group/design-aware rule like filter_low_counts_edger())
+# is at least min_mean_count.
+#===============================================================================
+
+filter_low_counts_mean <- function(counts, min_mean_count = 10) {
+
+    keep <- rowMeans(as.matrix(counts)) >= min_mean_count
+
+    filtered <- counts[keep, , drop = FALSE]
+
+    message(
+        sprintf(
+            "Filtered %d low-count genes (mean read count >= %g across all samples).",
+            sum(!keep), min_mean_count
+        )
+    )
+
+    return(filtered)
+
+}
+
+#===============================================================================
 # Get Sample Names
 #===============================================================================
 

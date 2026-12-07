@@ -508,6 +508,236 @@ run_umap_top_dose <- function(counts, metadata, config) {
 }
 
 #===============================================================================
+# Run UMAP Restricted to T007 Co-Treatment Pairs: Each Compound's Own
+# Dose (the one actually paired with T007), That Combo, and Control
+#===============================================================================
+#
+# Unlike run_umap_top_dose() (every compound's own highest tested dose),
+# this keeps only the subset of compounds that have a T007 co-treatment
+# contrast (see R/t007_curated_comparison.R's combo_group_exists()
+# pattern): for each such compound, its alone dose that was actually
+# tested WITH T007 (group name "<compound>_<dose>", which may or may not
+# be that compound's highest dose), the matching combo group
+# ("<compound>_<dose>_<t007_co_treatment_suffix>"), plus
+# config$reference_group (shared across every compound). Also includes
+# T007 dosed alone at that same co-treatment dose (group name ==
+# config$t007_co_treatment_suffix itself, e.g. "T007_100nM"), as its own
+# "T007 alone" category, when that single-agent contrast exists -- so
+# T007's own position can be compared directly against every combo.
+# Lets you see whether co-treatment pulls samples back toward Control,
+# toward T007 alone, keeps them with the alone-drug cluster, or forms
+# its own distinct cluster.
+#===============================================================================
+
+run_umap_t007_cotreatment <- function(counts, metadata, config) {
+
+    message("Running T007 co-treatment UMAP (alone dose + combo + control)...")
+
+    if (!requireNamespace("DESeq2", quietly = TRUE)) {
+        stop("Package 'DESeq2' is required.")
+    }
+
+    if (!requireNamespace("uwot", quietly = TRUE)) {
+        stop("Package 'uwot' is required.")
+    }
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package 'ggplot2' is required.")
+    }
+
+    groups <- unique(as.character(metadata$group))
+
+    parsed <- lapply(groups, parse_dose_group)
+
+    keep <- vapply(parsed, function(x) !is.null(x), logical(1))
+
+    dose_table <- data.frame(
+        group = groups[keep],
+        compound = vapply(parsed[keep], `[[`, character(1), "compound"),
+        dose_nM = vapply(parsed[keep], `[[`, numeric(1), "dose_nM"),
+        stringsAsFactors = FALSE
+    )
+
+    dose_table$combo_group <- paste0(dose_table$group, "_", config$t007_co_treatment_suffix)
+    dose_table$has_combo <- dose_table$combo_group %in% groups
+
+    paired <- dose_table[dose_table$has_combo, ]
+
+    if (nrow(paired) == 0) {
+        stop("No compound dose has a matching T007 co-treatment group; nothing to plot.")
+    }
+
+    t007_alone_group <- config$t007_co_treatment_suffix
+
+    has_t007_alone <- t007_alone_group %in% groups
+
+    message(sprintf(
+        "T007 co-treatment UMAP: %d compound doses paired with T007 + %s%s, %d groups total.",
+        nrow(paired), config$reference_group,
+        if (has_t007_alone) " + T007 alone" else "",
+        2 * nrow(paired) + 1 + as.integer(has_t007_alone)
+    ))
+
+    selected_groups <- c(config$reference_group, paired$group, paired$combo_group)
+
+    if (has_t007_alone) {
+        selected_groups <- c(selected_groups, t007_alone_group)
+    }
+
+    metadata <- metadata[metadata$group %in% selected_groups, , drop = FALSE]
+
+    metadata$compound <- ifelse(
+        metadata$group == config$reference_group,
+        "Control",
+        ifelse(
+            metadata$group == t007_alone_group,
+            "T007",
+            vapply(
+                as.character(metadata$group),
+                function(g) {
+                    base_group <- sub(paste0("_", config$t007_co_treatment_suffix, "$"), "", g)
+                    paired$compound[match(base_group, paired$group)]
+                },
+                character(1)
+            )
+        )
+    )
+
+    metadata$treatment_type <- ifelse(
+        metadata$group == config$reference_group, "Control",
+        ifelse(
+            metadata$group == t007_alone_group, "T007 alone",
+            ifelse(metadata$group %in% paired$combo_group, "Combo (+T007)", "Alone")
+        )
+    )
+
+    counts <- counts[, rownames(metadata), drop = FALSE]
+
+    vst_data <- tryCatch(
+        DESeq2::vst(round(as.matrix(counts)), blind = TRUE),
+        error = function(e) {
+            warning(
+                "DESeq2::vst() failed (", conditionMessage(e), "); ",
+                "falling back to log2(counts + 1)."
+            )
+            log2(as.matrix(counts) + 1)
+        }
+    )
+
+    gene_vars <- apply(vst_data, 1, stats::var)
+
+    n_top <- min(config$pca_top_variable_genes, nrow(vst_data))
+
+    top_genes <- names(sort(gene_vars, decreasing = TRUE))[seq_len(n_top)]
+
+    n_samples <- ncol(vst_data)
+
+    n_neighbors <- min(config$umap_n_neighbors, n_samples - 1)
+
+    set.seed(config$random_seed)
+
+    embedding <- uwot::umap(
+        t(vst_data[top_genes, , drop = FALSE]),
+        n_neighbors = n_neighbors,
+        min_dist = config$umap_min_dist,
+        n_components = 2
+    )
+
+    scores <- data.frame(
+        sample = colnames(vst_data),
+        UMAP1 = embedding[, 1],
+        UMAP2 = embedding[, 2]
+    )
+
+    scores <- merge(
+        scores,
+        metadata,
+        by = "sample"
+    )
+
+    output_dir <- file.path(config$output_directory, "QC", "UMAP_T007_cotreatment")
+
+    table_dir <- file.path(output_dir, "Tables")
+    figure_dir <- file.path(output_dir, "Figures")
+
+    dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+    dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+    save_csv(
+        scores,
+        file.path(table_dir, "umap_coordinates_t007_cotreatment.csv"),
+        row.names = FALSE
+    )
+
+    compounds <- sort(unique(scores$compound[!scores$compound %in% c("Control", "T007")]))
+
+    compound_palette <- grDevices::colorRampPalette(
+        c("#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#1f78b4", "#33a02c", "#e31a1c")
+    )(length(compounds))
+
+    compound_colors <- c(stats::setNames(compound_palette, compounds), Control = "grey40", T007 = "black")
+
+    scores$treatment_type <- factor(
+        scores$treatment_type,
+        levels = c("Control", "T007 alone", "Alone", "Combo (+T007)")
+    )
+
+    umap_plot <- ggplot2::ggplot(
+        scores,
+        ggplot2::aes(x = UMAP1, y = UMAP2, color = compound, shape = treatment_type)
+    ) +
+        ggplot2::geom_point(size = 2.5, alpha = 0.85) +
+        ggplot2::scale_color_manual(values = compound_colors) +
+        ggplot2::scale_shape_manual(values = c(
+            Control = 16, `T007 alone` = 18, Alone = 17, `Combo (+T007)` = 15
+        )) +
+        ggplot2::labs(
+            title = "UMAP: Each Compound's T007-Paired Dose, Its T007 Combo, and Control",
+            x = "UMAP1",
+            y = "UMAP2",
+            color = "Compound",
+            shape = "Treatment"
+        ) +
+        ggplot2::theme_bw()
+
+    legend_width <- config$figure_width + 3
+
+    if (isTRUE(config$save_png)) {
+
+        ggplot2::ggsave(
+            file.path(figure_dir, "UMAP_plot_t007_cotreatment.png"),
+            plot = umap_plot,
+            width = legend_width,
+            height = config$figure_height,
+            dpi = config$figure_dpi
+        )
+
+    }
+
+    if (isTRUE(config$save_pdf)) {
+
+        ggplot2::ggsave(
+            file.path(figure_dir, "UMAP_plot_t007_cotreatment.pdf"),
+            plot = umap_plot,
+            width = legend_width,
+            height = config$figure_height
+        )
+
+    }
+
+    message("T007 co-treatment UMAP complete.")
+
+    return(
+        list(
+            scores = scores,
+            plot = umap_plot,
+            paired = paired
+        )
+    )
+
+}
+
+#===============================================================================
 # Run UMAP on Each Compound's Top Tested Dose + Control, Colored by
 # Compound and Shaped by Library
 #===============================================================================

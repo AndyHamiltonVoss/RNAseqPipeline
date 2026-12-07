@@ -17,6 +17,15 @@
 #   dedicated results/AMP0961/T007_Curated/ folder so they're easy to find
 #   and distinguish from the uncurated versions.
 #
+#   Also compares mean read count (baseMean) between the two outcomes of
+#   curation: genes ELIMINATED (upregulated alone but also upregulated
+#   with T007 co-treatment, so not drug-alone-specific) vs. genes KEPT
+#   (curated_up -- upregulated alone only). One row per (compound, gene)
+#   pair, not deduplicated across compounds, so a gene recurring across
+#   several compounds' curation contributes that many data points --
+#   Curated_vs_eliminated_baseMean.png/.pdf and
+#   curated_vs_eliminated_basemean{,_summary}.csv.
+#
 ################################################################################
 
 #===============================================================================
@@ -33,6 +42,10 @@ run_t007_curated_comparison <- function(config) {
 
     if (!requireNamespace("VennDiagram", quietly = TRUE)) {
         stop("Package 'VennDiagram' is required.")
+    }
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package 'ggplot2' is required.")
     }
 
     source_table_dir <- file.path(config$output_directory, "DESeq2", "Tables")
@@ -138,13 +151,16 @@ run_t007_curated_comparison <- function(config) {
         )$up
 
         curated_up <- setdiff(up_alone, up_combo)
+        removed_up <- intersect(up_alone, up_combo)
 
         list(
             curated_up = curated_up,
+            removed_up = removed_up,
             lfc = stats::setNames(alone_results$log2FoldChange, alone_results$gene),
+            base_mean = stats::setNames(alone_results$baseMean, alone_results$gene),
             n_up_alone = length(up_alone),
             n_up_with_t007 = length(up_combo),
-            n_removed = length(intersect(up_alone, up_combo)),
+            n_removed = length(removed_up),
             n_curated = length(curated_up)
         )
 
@@ -193,6 +209,112 @@ run_t007_curated_comparison <- function(config) {
         file.path(table_dir, "curated_up_gene_counts.csv"),
         row.names = FALSE
     )
+
+    #===========================================================================
+    # Mean Read Count (baseMean): Kept (Drug-Alone-Specific) vs.
+    # Eliminated (Also Upregulated With T007) Genes
+    #===========================================================================
+    # One row per (compound, gene) -- not deduplicated across compounds --
+    # so a gene recurring as "eliminated" (or "kept") in several
+    # compounds' curation contributes that many data points, reflecting
+    # how often the pattern actually occurs across the dataset.
+    #===========================================================================
+
+    status_rows <- lapply(compounds, function(cmpd) {
+
+        bm <- curation[[cmpd]]$base_mean
+
+        rbind(
+            if (length(curation[[cmpd]]$curated_up) > 0) {
+                data.frame(
+                    compound = cmpd, gene = curation[[cmpd]]$curated_up,
+                    status = "Kept (drug-alone-specific)",
+                    mean_count = as.numeric(bm[curation[[cmpd]]$curated_up]),
+                    stringsAsFactors = FALSE
+                )
+            },
+            if (length(curation[[cmpd]]$removed_up) > 0) {
+                data.frame(
+                    compound = cmpd, gene = curation[[cmpd]]$removed_up,
+                    status = "Eliminated (also up with T007)",
+                    mean_count = as.numeric(bm[curation[[cmpd]]$removed_up]),
+                    stringsAsFactors = FALSE
+                )
+            }
+        )
+
+    })
+
+    curation_status_table <- do.call(rbind, status_rows)
+
+    save_csv(
+        curation_status_table,
+        file.path(table_dir, "curated_vs_eliminated_basemean.csv"),
+        row.names = FALSE
+    )
+
+    curation_status_summary <- do.call(rbind, lapply(
+        c("Eliminated (also up with T007)", "Kept (drug-alone-specific)"),
+        function(s) {
+            x <- curation_status_table$mean_count[curation_status_table$status == s]
+            data.frame(
+                status = s, n_genes = length(x),
+                mean_of_means = mean(x), median_of_means = stats::median(x),
+                min = min(x), max = max(x),
+                stringsAsFactors = FALSE
+            )
+        }
+    ))
+
+    save_csv(
+        curation_status_summary,
+        file.path(table_dir, "curated_vs_eliminated_basemean_summary.csv"),
+        row.names = FALSE
+    )
+
+    curation_status_table$status <- factor(
+        curation_status_table$status,
+        levels = c("Eliminated (also up with T007)", "Kept (drug-alone-specific)")
+    )
+
+    basemean_plot <- ggplot2::ggplot(
+        curation_status_table,
+        ggplot2::aes(x = status, y = mean_count + 1, fill = status)
+    ) +
+        ggplot2::geom_violin(alpha = 0.6, trim = FALSE) +
+        ggplot2::geom_boxplot(width = 0.15, outlier.size = 0.5, alpha = 0.8) +
+        ggplot2::scale_y_log10() +
+        ggplot2::scale_fill_manual(values = c(
+            "Eliminated (also up with T007)" = "#d95f02",
+            "Kept (drug-alone-specific)" = "#1b9e77"
+        )) +
+        ggplot2::labs(
+            title = "Mean Read Count (baseMean): Eliminated vs. Kept Upregulated Genes",
+            subtitle = sprintf(
+                "%d (compound, gene) pairs eliminated (also up w/ T007), %d kept (drug-alone-specific)",
+                sum(curation_status_table$status == "Eliminated (also up with T007)"),
+                sum(curation_status_table$status == "Kept (drug-alone-specific)")
+            ),
+            x = NULL, y = "Mean normalized count (baseMean) + 1 (log10 scale)"
+        ) +
+        ggplot2::theme_bw() +
+        ggplot2::theme(legend.position = "none", axis.text.x = ggplot2::element_text(angle = 15, hjust = 1))
+
+    if (isTRUE(config$save_png)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, "Curated_vs_eliminated_baseMean.png"),
+            plot = basemean_plot,
+            width = config$figure_width, height = config$figure_height, dpi = config$figure_dpi
+        )
+    }
+
+    if (isTRUE(config$save_pdf)) {
+        ggplot2::ggsave(
+            file.path(figure_dir, "Curated_vs_eliminated_baseMean.pdf"),
+            plot = basemean_plot,
+            width = config$figure_width, height = config$figure_height
+        )
+    }
 
     #===========================================================================
     # Jaccard Similarity of Curated Upregulated Gene Sets
@@ -324,6 +446,9 @@ run_t007_curated_comparison <- function(config) {
     results <- list(
         curated_up_sets = curated_up_sets,
         curated_up_gene_counts = curated_up_gene_counts,
+        curation_status_table = curation_status_table,
+        curation_status_summary = curation_status_summary,
+        basemean_plot = basemean_plot,
         jaccard_matrix = jaccard_matrix,
         correlation_matrix = correlation_matrix
     )

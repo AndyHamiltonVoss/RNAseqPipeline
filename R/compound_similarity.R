@@ -6,7 +6,9 @@
 # Description:
 #   Drug x drug similarity, comparing which genes each compound affects at
 #   its highest tested dose. Two complementary views, both built from the
-#   same per-compound top-dose DESeq2 (apeglm-shrunk) results:
+#   same per-compound top-dose DESeq2 results (apeglm-shrunk when
+#   available, otherwise raw Wald-test log2FoldChange -- e.g. for a
+#   config with lfc_shrinkage = FALSE):
 #     - Jaccard overlap of significant (padj < alpha, |log2FC| > cutoff)
 #       genes, direction-aware (a gene moving in opposite directions in two
 #       compounds is not counted as shared).
@@ -43,9 +45,21 @@ run_compound_similarity <- function(config) {
         pattern = "^DESeq2_group_.*_shrunk\\.csv$"
     )
 
+    # Fall back to the raw (unshrunken) Wald-test tables when no shrunk
+    # tables exist (e.g. lfc_shrinkage = FALSE in config).
+    using_raw <- length(shrunk_files) == 0
+
+    result_files <- if (using_raw) {
+        list.files(table_dir, pattern = "^DESeq2_group_.*_raw\\.csv$")
+    } else {
+        shrunk_files
+    }
+
+    result_suffix <- if (using_raw) "_raw" else "_shrunk"
+
     group_names <- sub(
-        paste0("_vs_", config$reference_group, "_shrunk\\.csv$"), "",
-        sub("^DESeq2_group_", "", shrunk_files)
+        paste0("_vs_", config$reference_group, result_suffix, "\\.csv$"), "",
+        sub("^DESeq2_group_", "", result_files)
     )
 
     parsed <- lapply(group_names, parse_dose_group)
@@ -76,7 +90,7 @@ run_compound_similarity <- function(config) {
         results <- read.csv(
             file.path(
                 table_dir,
-                paste0("DESeq2_group_", group, "_vs_", config$reference_group, "_shrunk.csv")
+                paste0("DESeq2_group_", group, "_vs_", config$reference_group, result_suffix, ".csv")
             )
         )
 
@@ -182,6 +196,54 @@ run_compound_similarity <- function(config) {
     )
 
     #===========================================================================
+    # Pearson Correlation of log2FoldChange, Restricted to Each Pair's
+    # Direction-Specific Significant Genes (Union of the Two Compounds'
+    # Significant Up/Down Sets)
+    #===========================================================================
+    #
+    # Unlike correlation_matrix above (every gene, regardless of
+    # significance), this restricts each pair's correlation to the genes
+    # either compound called significantly up (or down) -- the same gene
+    # universe jaccard_up_matrix/jaccard_down_matrix use -- so it answers
+    # "among the genes that actually move, how well do the two compounds'
+    # fold changes agree," separately per direction.
+    #===========================================================================
+
+    build_direction_correlation_matrix <- function(direction) {
+
+        m <- matrix(
+            NA_real_,
+            nrow = length(compounds), ncol = length(compounds),
+            dimnames = list(compounds, compounds)
+        )
+
+        for (i in compounds) {
+            for (j in compounds) {
+
+                gene_set <- union(per_compound[[i]][[direction]], per_compound[[j]][[direction]])
+
+                m[i, j] <- if (length(gene_set) < 2) {
+                    NA_real_
+                } else {
+                    stats::cor(
+                        per_compound[[i]]$lfc[gene_set],
+                        per_compound[[j]]$lfc[gene_set],
+                        method = "pearson",
+                        use = "pairwise.complete.obs"
+                    )
+                }
+
+            }
+        }
+
+        m
+
+    }
+
+    lfc_correlation_up_matrix <- build_direction_correlation_matrix("up")
+    lfc_correlation_down_matrix <- build_direction_correlation_matrix("down")
+
+    #===========================================================================
     # Save Tables
     #===========================================================================
 
@@ -195,6 +257,10 @@ run_compound_similarity <- function(config) {
     save_csv(jaccard_down_matrix, file.path(table_dir, "compound_jaccard_down.csv"))
 
     save_csv(correlation_matrix, file.path(table_dir, "compound_lfc_correlation.csv"))
+
+    save_csv(lfc_correlation_up_matrix, file.path(table_dir, "compound_lfc_correlation_up.csv"))
+
+    save_csv(lfc_correlation_down_matrix, file.path(table_dir, "compound_lfc_correlation_down.csv"))
 
     #===========================================================================
     # Save Heatmaps
@@ -226,6 +292,32 @@ run_compound_similarity <- function(config) {
             number_format = "%.2f",
             main = "Compound Similarity: log2FoldChange Correlation (Top Dose)",
             filename = file.path(figure_dir, "Compound_LFC_correlation_heatmap.png"),
+            width = heatmap_width,
+            height = heatmap_height,
+            res = config$figure_dpi
+        )
+
+        pheatmap::pheatmap(
+            lfc_correlation_up_matrix,
+            cluster_rows = isTRUE(config$cluster_rows),
+            cluster_cols = isTRUE(config$cluster_columns),
+            display_numbers = TRUE,
+            number_format = "%.2f",
+            main = "Compound Similarity: log2FoldChange Correlation, Upregulated Genes (Top Dose)",
+            filename = file.path(figure_dir, "Compound_LFC_correlation_up_heatmap.png"),
+            width = heatmap_width,
+            height = heatmap_height,
+            res = config$figure_dpi
+        )
+
+        pheatmap::pheatmap(
+            lfc_correlation_down_matrix,
+            cluster_rows = isTRUE(config$cluster_rows),
+            cluster_cols = isTRUE(config$cluster_columns),
+            display_numbers = TRUE,
+            number_format = "%.2f",
+            main = "Compound Similarity: log2FoldChange Correlation, Downregulated Genes (Top Dose)",
+            filename = file.path(figure_dir, "Compound_LFC_correlation_down_heatmap.png"),
             width = heatmap_width,
             height = heatmap_height,
             res = config$figure_dpi
@@ -281,6 +373,30 @@ run_compound_similarity <- function(config) {
             number_format = "%.2f",
             main = "Compound Similarity: log2FoldChange Correlation (Top Dose)",
             filename = file.path(figure_dir, "Compound_LFC_correlation_heatmap.pdf"),
+            width = heatmap_width,
+            height = heatmap_height
+        )
+
+        pheatmap::pheatmap(
+            lfc_correlation_up_matrix,
+            cluster_rows = isTRUE(config$cluster_rows),
+            cluster_cols = isTRUE(config$cluster_columns),
+            display_numbers = TRUE,
+            number_format = "%.2f",
+            main = "Compound Similarity: log2FoldChange Correlation, Upregulated Genes (Top Dose)",
+            filename = file.path(figure_dir, "Compound_LFC_correlation_up_heatmap.pdf"),
+            width = heatmap_width,
+            height = heatmap_height
+        )
+
+        pheatmap::pheatmap(
+            lfc_correlation_down_matrix,
+            cluster_rows = isTRUE(config$cluster_rows),
+            cluster_cols = isTRUE(config$cluster_columns),
+            display_numbers = TRUE,
+            number_format = "%.2f",
+            main = "Compound Similarity: log2FoldChange Correlation, Downregulated Genes (Top Dose)",
+            filename = file.path(figure_dir, "Compound_LFC_correlation_down_heatmap.pdf"),
             width = heatmap_width,
             height = heatmap_height
         )
@@ -400,7 +516,9 @@ run_compound_similarity <- function(config) {
             pair_comparison = pair_comparison,
             wilcox_test = wilcox_test,
             jaccard_matrix = jaccard_matrix,
-            correlation_matrix = correlation_matrix
+            correlation_matrix = correlation_matrix,
+            lfc_correlation_up_matrix = lfc_correlation_up_matrix,
+            lfc_correlation_down_matrix = lfc_correlation_down_matrix
         )
     )
 

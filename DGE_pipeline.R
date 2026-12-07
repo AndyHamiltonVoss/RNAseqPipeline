@@ -189,10 +189,12 @@ if (isTRUE(config$run_ercc_dose_heatmap)) {
 #
 # gene_filter_method opts into an alternative to the default flat-
 # threshold filter_low_counts(): "filterByExpr" for edgeR::filterByExpr()
-# (design-aware, see R/io.R), or "cpm" for filter_low_counts_cpm()
+# (design-aware, see R/io.R), "cpm" for filter_low_counts_cpm()
 # (>= gene_filter_min_cpm CPM in >= gene_filter_min_fraction of ALL
-# samples, ignoring design -- see R/io.R). Left unset, every existing
-# config keeps its current behavior unchanged.
+# samples, ignoring design -- see R/io.R), or "mean_count" for
+# filter_low_counts_mean() (mean raw read count >= gene_filter_min_mean_count
+# across ALL samples -- see R/io.R). Left unset, every existing config
+# keeps its current behavior unchanged.
 #===============================================================================
 
 if (identical(config$gene_filter_method, "filterByExpr")) {
@@ -212,6 +214,13 @@ if (identical(config$gene_filter_method, "filterByExpr")) {
         counts = counts,
         min_cpm = if (!is.null(config$gene_filter_min_cpm)) config$gene_filter_min_cpm else 1,
         min_fraction = if (!is.null(config$gene_filter_min_fraction)) config$gene_filter_min_fraction else 0.5
+    )
+
+} else if (identical(config$gene_filter_method, "mean_count")) {
+
+    counts <- filter_low_counts_mean(
+        counts = counts,
+        min_mean_count = if (!is.null(config$gene_filter_min_mean_count)) config$gene_filter_min_mean_count else 10
     )
 
 } else {

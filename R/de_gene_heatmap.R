@@ -5,12 +5,19 @@
 #
 # Description:
 #   Heatmap of the number of differentially expressed genes (DESeq2,
-#   apeglm-shrunk log2FoldChange) by drug x dose. Reuses parse_dose_group()
-#   (R/dose_response.R) to assign each contrast to a (compound, dose) cell,
-#   which naturally excludes the reference group and co-treatment contrasts,
-#   classify_genes() (R/dose_response.R) for the significance/fold-change
-#   call, and format_dose_label() (R/ercc_dose_heatmap.R) for the per-cell
-#   dose annotation.
+#   apeglm-shrunk log2FoldChange when available, otherwise raw Wald-test
+#   log2FoldChange -- e.g. for a config with lfc_shrinkage = FALSE) by
+#   drug x dose. Reuses parse_dose_group() (R/dose_response.R) to assign
+#   each contrast to a (compound, dose) cell, which naturally excludes
+#   the reference group and co-treatment contrasts, classify_genes()
+#   (R/dose_response.R) for the significance/fold-change call, and
+#   format_dose_label() (R/ercc_dose_heatmap.R) for the per-cell dose
+#   annotation.
+#
+#   alpha/log2fc_cutoff default to config$alpha/config$log2fc_cutoff but
+#   can be overridden to compare multiple significance cutoffs against
+#   the same underlying DESeq2 results without rerunning DESeq2; pass a
+#   distinct file_suffix per call so the outputs don't collide.
 #
 ################################################################################
 
@@ -18,9 +25,14 @@
 # Run DE Gene Count Heatmap by Drug x Dose
 #===============================================================================
 
-run_de_gene_heatmap <- function(config) {
+run_de_gene_heatmap <- function(
+    config,
+    alpha = config$alpha,
+    log2fc_cutoff = config$log2fc_cutoff,
+    file_suffix = ""
+) {
 
-    message("Running DE gene count heatmap by drug x dose...")
+    message(sprintf("Running DE gene count heatmap by drug x dose (alpha = %s, |log2FC| > %s)...", alpha, log2fc_cutoff))
 
     if (!requireNamespace("ggplot2", quietly = TRUE)) {
         stop("Package 'ggplot2' is required.")
@@ -34,9 +46,21 @@ run_de_gene_heatmap <- function(config) {
         pattern = "^DESeq2_group_.*_shrunk\\.csv$"
     )
 
+    # Fall back to the raw (unshrunken) Wald-test tables when no shrunk
+    # tables exist (e.g. lfc_shrinkage = FALSE in config).
+    using_raw <- length(shrunk_files) == 0
+
+    result_files <- if (using_raw) {
+        list.files(table_dir, pattern = "^DESeq2_group_.*_raw\\.csv$")
+    } else {
+        shrunk_files
+    }
+
+    result_suffix <- if (using_raw) "_raw" else "_shrunk"
+
     group_names <- sub(
-        paste0("_vs_", config$reference_group, "_shrunk\\.csv$"), "",
-        sub("^DESeq2_group_", "", shrunk_files)
+        paste0("_vs_", config$reference_group, result_suffix, "\\.csv$"), "",
+        sub("^DESeq2_group_", "", result_files)
     )
 
     parsed <- lapply(group_names, parse_dose_group)
@@ -59,13 +83,13 @@ run_de_gene_heatmap <- function(config) {
         results <- read.csv(
             file.path(
                 table_dir,
-                paste0("DESeq2_group_", group, "_vs_", config$reference_group, "_shrunk.csv")
+                paste0("DESeq2_group_", group, "_vs_", config$reference_group, result_suffix, ".csv")
             )
         )
 
         classified <- classify_genes(
             results, "gene", "log2FoldChange", "padj",
-            config$alpha, config$log2fc_cutoff
+            alpha, log2fc_cutoff
         )
 
         data.frame(
@@ -111,7 +135,7 @@ run_de_gene_heatmap <- function(config) {
 
     save_csv(
         cell_data,
-        file.path(table_dir, "de_gene_counts_by_dose.csv"),
+        file.path(table_dir, sprintf("de_gene_counts_by_dose%s.csv", file_suffix)),
         row.names = FALSE
     )
 
@@ -125,8 +149,8 @@ run_de_gene_heatmap <- function(config) {
         ggplot2::labs(
             title = "Differentially Expressed Gene Count by Drug and Dose",
             subtitle = sprintf(
-                "DESeq2, apeglm-shrunk LFC; alpha = %s, |log2FC| > %s",
-                config$alpha, config$log2fc_cutoff
+                "DESeq2, %s LFC; alpha = %s, |log2FC| > %s",
+                if (using_raw) "raw (unshrunken)" else "apeglm-shrunk", alpha, log2fc_cutoff
             ),
             x = "Dose (ordinal rank, lowest to highest per compound)",
             y = "Compound"
@@ -142,7 +166,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_png)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_count_heatmap.png"),
+            file.path(figure_dir, sprintf("DE_gene_count_heatmap%s.png", file_suffix)),
             plot = heatmap_plot,
             width = plot_width,
             height = plot_height,
@@ -154,7 +178,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_pdf)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_count_heatmap.pdf"),
+            file.path(figure_dir, sprintf("DE_gene_count_heatmap%s.pdf", file_suffix)),
             plot = heatmap_plot,
             width = plot_width,
             height = plot_height
@@ -193,8 +217,8 @@ run_de_gene_heatmap <- function(config) {
         ggplot2::labs(
             title = "Up- vs. Downregulated Gene Count by Drug and Dose",
             subtitle = sprintf(
-                "DESeq2, apeglm-shrunk LFC; alpha = %s, |log2FC| > %s",
-                config$alpha, config$log2fc_cutoff
+                "DESeq2, %s LFC; alpha = %s, |log2FC| > %s",
+                if (using_raw) "raw (unshrunken)" else "apeglm-shrunk", alpha, log2fc_cutoff
             ),
             x = "Dose (ordinal rank, lowest to highest per compound)",
             y = "Compound"
@@ -206,7 +230,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_png)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_count_heatmap_up_down.png"),
+            file.path(figure_dir, sprintf("DE_gene_count_heatmap_up_down%s.png", file_suffix)),
             plot = updown_plot,
             width = updown_width,
             height = plot_height,
@@ -218,7 +242,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_pdf)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_count_heatmap_up_down.pdf"),
+            file.path(figure_dir, sprintf("DE_gene_count_heatmap_up_down%s.pdf", file_suffix)),
             plot = updown_plot,
             width = updown_width,
             height = plot_height
@@ -240,8 +264,8 @@ run_de_gene_heatmap <- function(config) {
         ggplot2::labs(
             title = "Up/Down-regulated Gene Ratio by Drug and Dose",
             subtitle = sprintf(
-                "log2((up+1)/(down+1)); DESeq2, apeglm-shrunk LFC; alpha = %s, |log2FC| > %s. Grey = no DE genes either direction.",
-                config$alpha, config$log2fc_cutoff
+                "log2((up+1)/(down+1)); DESeq2, %s LFC; alpha = %s, |log2FC| > %s. Grey = no DE genes either direction.",
+                if (using_raw) "raw (unshrunken)" else "apeglm-shrunk", alpha, log2fc_cutoff
             ),
             x = "Dose (ordinal rank, lowest to highest per compound)",
             y = "Compound"
@@ -253,7 +277,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_png)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_up_down_ratio_heatmap.png"),
+            file.path(figure_dir, sprintf("DE_gene_up_down_ratio_heatmap%s.png", file_suffix)),
             plot = ratio_plot,
             width = ratio_plot_width,
             height = plot_height,
@@ -265,7 +289,7 @@ run_de_gene_heatmap <- function(config) {
     if (isTRUE(config$save_pdf)) {
 
         ggplot2::ggsave(
-            file.path(figure_dir, "DE_gene_up_down_ratio_heatmap.pdf"),
+            file.path(figure_dir, sprintf("DE_gene_up_down_ratio_heatmap%s.pdf", file_suffix)),
             plot = ratio_plot,
             width = ratio_plot_width,
             height = plot_height
