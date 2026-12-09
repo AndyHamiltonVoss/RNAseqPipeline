@@ -4,7 +4,8 @@
 # File: config_AMP0786_AMP0961.R
 #
 # Description:
-#   Combined AMP0786/AMP0961 MRL24/Rosi analysis: DESeq2 + GO/KEGG ORA +
+#   Combined AMP0786/AMP0961 MRL24/Rosi analysis: DESeq2 (normal LFC
+#   shrinkage, mean-read-count >= 10 gene filtering) + GO/KEGG ORA +
 #   GSEA on the merged raw dataset built by
 #   R/prepare_amp0786_amp0961_combined_data.R
 #   (results/AMP0786_AMP0961/combined_raw_counts.txt,
@@ -109,24 +110,24 @@ config <- list(
     # Gene Filtering
     #---------------------------------------------------------------------------
 
-    # Design-aware (edgeR::filterByExpr(), see DGE_pipeline.R/R/io.R)
-    # instead of the pipeline's default flat "raw count >=
-    # minimum_counts in >= minimum_samples" rule -- a gene only needs to
-    # clear a library-size-adjusted (CPM) bar in ONE group (Control/
-    # MRL24_100nM/Rosi_1000nM), not uniformly across all 42 samples.
-    # Reconsidered against a flat CPM rule and a flat mean-reads rule on
-    # the actual data (see R/compare_exp_gene_filter.R's header for the
-    # comparison); filterByExpr was the original choice and is back as
-    # the default here.
-    gene_filter_method = "filterByExpr",
+    # filter_low_counts_mean() (see R/io.R): keeps a gene if its raw-count
+    # mean across ALL 42 samples is >= gene_filter_min_mean_count, in
+    # place of the earlier edgeR::filterByExpr() default (design-aware,
+    # per-group) and the pipeline's flat "raw count >= minimum_counts in
+    # >= minimum_samples" rule. See R/compare_exp_gene_filter.R's header
+    # for the earlier filterByExpr-vs-CPM-vs-mean-reads comparison on
+    # this dataset.
+    gene_filter_method = "mean_count",
 
-    # Unused while gene_filter_method = "filterByExpr" is set, kept for
+    gene_filter_min_mean_count = 10,
+
+    # Unused while gene_filter_method = "mean_count" is set, kept for
     # anyone who switches to the "cpm" alternative.
     gene_filter_min_cpm = 1,
 
     gene_filter_min_fraction = 0.5,
 
-    # Unused while gene_filter_method = "filterByExpr" is set, kept for
+    # Unused while gene_filter_method = "mean_count" is set, kept for
     # anyone who switches back to the default flat-threshold filter.
     minimum_counts = 10,
 
@@ -148,10 +149,10 @@ config <- list(
     # R/enrichment.R/R/gsea.R headers). Design here is modest (21
     # coefficients: intercept + 4 library + 16 group), nowhere near
     # AMP0961's own ~104-column full screen that made shrinkage
-    # infeasible there, so apeglm is cheap and enabled.
+    # infeasible there, so any method is cheap; "normal" in use now.
     lfc_shrinkage = TRUE,
 
-    shrinkage_method = "apeglm",
+    shrinkage_method = "normal",
 
 
     #---------------------------------------------------------------------------
