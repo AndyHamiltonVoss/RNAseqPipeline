@@ -136,7 +136,8 @@ build_compound_dose_table <- function(metadata, reference_group) {
 # Run 4PL Dose-Response Fits for Every Compound x Pathway
 #===============================================================================
 
-run_gsva_dose_response_fits <- function(config, min_doses = 3, outlier_threshold = 2.5, max_outlier_iterations = 2, min_remaining = 6) {
+run_gsva_dose_response_fits <- function(config, min_doses = 3, outlier_threshold = 2.5, max_outlier_iterations = 2, min_remaining = 6,
+                                         gsva_scores_path = NULL, output_subdir = "Dose_response") {
 
     message("Fitting 4-parameter log-logistic dose-response curves to GSVA pathway scores...")
 
@@ -144,7 +145,11 @@ run_gsva_dose_response_fits <- function(config, min_doses = 3, outlier_threshold
         stop("Package 'drc' is required.")
     }
 
-    gsva_scores <- readRDS(file.path(config$output_directory, "GSVA", "Objects", "gsva_kegg_scores.rds"))
+    if (is.null(gsva_scores_path)) {
+        gsva_scores_path <- file.path(config$output_directory, "GSVA", "Objects", "gsva_kegg_scores.rds")
+    }
+
+    gsva_scores <- readRDS(gsva_scores_path)
 
     metadata <- read.csv(
         file.path(config$output_directory, "Metadata", "sample_metadata.csv"),
@@ -229,7 +234,7 @@ run_gsva_dose_response_fits <- function(config, min_doses = 3, outlier_threshold
     fit_table <- test_hill_slope_against_one(fit_table)
     fit_table <- test_dynamic_range(fit_table)
 
-    table_dir <- file.path(config$output_directory, "GSVA", "Dose_response")
+    table_dir <- file.path(config$output_directory, "GSVA", output_subdir)
     dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
 
     save_csv(
@@ -418,9 +423,14 @@ build_dose_response_sample_data <- function(compound, pathway, gsva_scores, meta
 #===============================================================================
 
 plot_top_quality_dose_response_fits <- function(config, quality_filtered, top_n = 20, figure_width = 18, figure_height = 12, figure_dpi = 600,
-                                                 file_prefix = "GSVA_4PL_top_quality_filtered_fits", title = NULL) {
+                                                 file_prefix = "GSVA_4PL_top_quality_filtered_fits", title = NULL,
+                                                 gsva_scores_path = NULL, output_subdir = "Dose_response") {
 
-    gsva_scores <- readRDS(file.path(config$output_directory, "GSVA", "Objects", "gsva_kegg_scores.rds"))
+    if (is.null(gsva_scores_path)) {
+        gsva_scores_path <- file.path(config$output_directory, "GSVA", "Objects", "gsva_kegg_scores.rds")
+    }
+
+    gsva_scores <- readRDS(gsva_scores_path)
 
     metadata <- read.csv(
         file.path(config$output_directory, "Metadata", "sample_metadata.csv"),
@@ -499,7 +509,7 @@ plot_top_quality_dose_response_fits <- function(config, quality_filtered, top_n 
             strip.text = ggplot2::element_text(size = 7)
         )
 
-    figure_dir <- file.path(config$output_directory, "GSVA", "Dose_response")
+    figure_dir <- file.path(config$output_directory, "GSVA", output_subdir)
     dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 
     n_row <- ceiling(nrow(top_hits) / n_col)

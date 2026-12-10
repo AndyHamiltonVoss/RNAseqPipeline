@@ -67,7 +67,8 @@ compute_transduction_coefficient <- function(top, bottom, top_se, bottom_se, ec5
 # Run Pathway-Level Ligand Bias from GSVA 4PL Dose-Response Fits
 #===============================================================================
 
-run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pathway", reference_ligand = "Rosi") {
+run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pathway", reference_ligand = "Rosi",
+                                   output_subdir = "Dose_response") {
 
     message(
         "Calculating pathway-level ligand bias (reference pathway: ", reference_pathway,
@@ -75,7 +76,7 @@ run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pa
     )
 
     fit_table <- read.csv(
-        file.path(config$output_directory, "GSVA", "Dose_response", "GSVA_KEGG_4PL_dose_response_fits.csv"),
+        file.path(config$output_directory, "GSVA", output_subdir, "GSVA_KEGG_4PL_dose_response_fits.csv"),
         stringsAsFactors = FALSE
     )
 
@@ -184,7 +185,7 @@ run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pa
         FUN = function(p) stats::p.adjust(p, method = "BH")
     )
 
-    output_dir <- file.path(config$output_directory, "GSVA", "Dose_response")
+    output_dir <- file.path(config$output_directory, "GSVA", output_subdir)
     dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
     save_csv(

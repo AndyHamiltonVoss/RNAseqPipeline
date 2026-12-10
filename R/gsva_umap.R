@@ -227,6 +227,10 @@ run_gsva_umap_batch_corrected <- function(config) {
         design = design_matrix
     )
 
+    objects_dir <- file.path(config$output_directory, "GSVA", "Objects")
+    dir.create(objects_dir, recursive = TRUE, showWarnings = FALSE)
+    saveRDS(corrected_scores, file.path(objects_dir, "gsva_kegg_scores_batch_corrected.rds"))
+
     n_samples <- ncol(corrected_scores)
 
     n_neighbors <- min(config$umap_n_neighbors, n_samples - 1)
