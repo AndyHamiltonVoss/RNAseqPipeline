@@ -7,26 +7,31 @@
 #   Operational-model-style pathway "bias" from the GSVA 4PL
 #   dose-response fits (R/gsva_dose_response_fit.R): for a reference
 #   ligand (Rosi) and a reference pathway (PPAR signaling pathway),
-#   computes a signed log(Emax/EC50) transduction coefficient per
+#   computes a log(|Emax|/|EC50|) transduction coefficient per
 #   (ligand, pathway), then a bias score per (test ligand, test
 #   pathway) -- the pathway-level analog of the gene-level ligand
 #   bias calculation in R/ligand_bias.R, with the reference gene swapped
 #   for the reference pathway and log2FoldChange swapped for this
 #   transduction coefficient.
 #
-#     tau(ligand, pathway) = sign(Emax) * log(|Emax| / |EC50|)
+#     tau(ligand, pathway) = log(|Emax| / |EC50|)
 #       where Emax = top - bottom (the fit's dynamic range)
 #
 #     delta(pathway, test_ligand) = tau(test_ligand, pathway) - tau(ref_ligand, pathway)
 #
-#     bias(pathway, test_ligand) = delta(ref_pathway, test_ligand) - delta(pathway, test_ligand)
+#     bias(pathway, test_ligand) = delta(pathway, test_ligand) - delta(ref_pathway, test_ligand)
 #
-#   Emax = top - bottom can be negative (pathway activity decreases
-#   with dose); log(Emax/EC50) is undefined there, so tau is defined
-#   as sign(Emax) * log(|Emax|/|EC50|) -- this keeps direction (a
-#   decreasing pathway gets a negative tau instead of NaN) while the
-#   log() itself only ever sees positive numbers. This also keeps the
-#   delta-method variance in the ordinary log-ratio form: since
+#   Emax = top - bottom can be negative; tau takes |Emax| so the log()
+#   only ever sees positive numbers, but (by default, signed_tau =
+#   FALSE) the direction of the dose response is not carried into tau
+#   -- tau is a magnitude-only transduction coefficient. An optional
+#   signed_tau = TRUE variant multiplies tau by the dose-response
+#   curve's true direction, -sign(Emax * hill_slope) -- NOT sign(Emax)
+#   alone, since in this 4PL parameterization dose=0 maps to `top` when
+#   hill_slope > 0 but to `bottom` when hill_slope < 0 (and vice versa
+#   for dose -> Inf), so sign(Emax) by itself does not tell you whether
+#   the pathway's score actually rises or falls with dose. This still
+#   keeps the delta-method variance in the ordinary log-ratio form: since
 #   d(tau)/d(Emax) = 1/|Emax| and d(tau)/d(EC50) = -1/|EC50|
 #   regardless of sign,
 #
@@ -51,12 +56,20 @@
 # Signed log(Emax/EC50) Transduction Coefficient + Its Delta-Method Variance
 #===============================================================================
 
-compute_transduction_coefficient <- function(top, bottom, top_se, bottom_se, ec50, ec50_se) {
+compute_transduction_coefficient <- function(top, bottom, top_se, bottom_se, ec50, ec50_se, hill_slope, signed_tau = FALSE) {
 
     emax <- top - bottom
     emax_se <- sqrt(top_se^2 + bottom_se^2)
 
-    tau <- sign(emax) * log(abs(emax) / abs(ec50))
+    tau <- log(abs(emax) / abs(ec50))
+    if (signed_tau) {
+        # In this 4PL parameterization, dose=0 maps to `top` when hill_slope > 0
+        # but to `bottom` when hill_slope < 0 (and vice versa for dose -> Inf),
+        # so sign(emax) alone does NOT tell you whether the pathway's score
+        # actually rises or falls with dose -- the true direction is
+        # -sign(emax * hill_slope).
+        tau <- -sign(emax * hill_slope) * tau
+    }
     tau_var <- (emax_se / abs(emax))^2 + (ec50_se / abs(ec50))^2
 
     list(tau = tau, tau_var = tau_var, emax = emax, emax_se = emax_se)
@@ -68,11 +81,11 @@ compute_transduction_coefficient <- function(top, bottom, top_se, bottom_se, ec5
 #===============================================================================
 
 run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pathway", reference_ligand = "Rosi",
-                                   output_subdir = "Dose_response") {
+                                   output_subdir = "Dose_response", signed_tau = FALSE) {
 
     message(
         "Calculating pathway-level ligand bias (reference pathway: ", reference_pathway,
-        "; reference ligand: ", reference_ligand, ")..."
+        "; reference ligand: ", reference_ligand, "; signed_tau: ", signed_tau, ")..."
     )
 
     fit_table <- read.csv(
@@ -104,7 +117,7 @@ run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pa
 
     tau_components <- compute_transduction_coefficient(
         fit_table$top, fit_table$bottom, fit_table$top_se, fit_table$bottom_se,
-        fit_table$ec50, fit_table$ec50_se
+        fit_table$ec50, fit_table$ec50_se, fit_table$hill_slope, signed_tau = signed_tau
     )
     fit_table$tau <- tau_components$tau
     fit_table$tau_var <- tau_components$tau_var
@@ -150,7 +163,9 @@ run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pa
             delta_pathway <- tau_test_pathway - tau_rl_pathway
             delta_pathway_var <- tau_rl_pathway_var + tau_test_pathway_var
 
-            bias <- delta_reference_pathway - delta_pathway
+            # signed_tau = FALSE (current default): bias = test pathway delta - reference pathway delta.
+            # signed_tau = TRUE (legacy, kept for side-by-side comparison): bias = reference pathway delta - test pathway delta.
+            bias <- if (signed_tau) delta_reference_pathway - delta_pathway else delta_pathway - delta_reference_pathway
             bias_var <- delta_reference_pathway_var + delta_pathway_var
             bias_se <- sqrt(bias_var)
             z_score <- bias / bias_se
@@ -193,8 +208,9 @@ run_gsva_pathway_bias <- function(config, reference_pathway = "PPAR signaling pa
         file.path(
             output_dir,
             sprintf(
-                "GSVA_KEGG_pathway_bias_ref_%s_pathway_%s.csv",
-                reference_ligand, gsub("[^A-Za-z0-9]+", "_", reference_pathway)
+                "GSVA_KEGG_pathway_bias_ref_%s_pathway_%s%s.csv",
+                reference_ligand, gsub("[^A-Za-z0-9]+", "_", reference_pathway),
+                if (signed_tau) "_signed_tau" else ""
             )
         ),
         row.names = FALSE
