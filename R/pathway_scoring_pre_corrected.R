@@ -467,3 +467,81 @@ run_gsva_pre_corrected_full <- function(config, metadata, exclude_pattern = conf
     list(scores = scores, metadata = metadata)
 
 }
+
+#===============================================================================
+# ssGSEA, Pre-Corrected, Full Dataset (Every Dose, Every Compound)
+#===============================================================================
+#
+# Same as run_gsva_pre_corrected_full() above, but scores with ssGSEA
+# instead of GSVA -- this is the scope R/gsva_dose_response_fit.R's 4PL
+# curve fitting needs for ssGSEA (every tested dose, not just each
+# compound's top dose), mirroring the GSVA dose-response work so the
+# two methods can be compared on equal footing.
+#===============================================================================
+
+run_ssgsea_pre_corrected_full <- function(config, metadata, exclude_pattern = config$exclude_groups_pattern) {
+
+    message("ssGSEA: correcting VST expression first (full dataset), then scoring every dose for every compound...")
+
+    dds_file <- file.path(config$output_directory, "DESeq2", "Objects", "dds_object.rds")
+
+    if (!file.exists(dds_file)) {
+        stop("DESeq2 dds object not found at ", dds_file, "; run DESeq2 first.")
+    }
+
+    dds <- readRDS(dds_file)
+
+    vst_data <- SummarizedExperiment::assay(DESeq2::vst(dds, blind = TRUE))
+
+    rownames(metadata) <- metadata$sample
+    metadata <- metadata[colnames(vst_data), , drop = FALSE]
+
+    if (!is.null(exclude_pattern) && nzchar(exclude_pattern)) {
+
+        excluded_groups <- unique(metadata$group[grepl(exclude_pattern, metadata$group)])
+
+        if (length(excluded_groups) > 0) {
+            message("Excluding groups matching '", exclude_pattern, "': ", paste(excluded_groups, collapse = ", "))
+            metadata <- metadata[!metadata$group %in% excluded_groups, , drop = FALSE]
+            vst_data <- vst_data[, rownames(metadata), drop = FALSE]
+        }
+
+    }
+
+    if (!"library" %in% names(metadata) || length(unique(metadata$library)) < 2) {
+        stop("run_ssgsea_pre_corrected_full() requires a metadata 'library' column with more than one level.")
+    }
+
+    metadata <- relevel_group(metadata, config$reference_group)
+
+    design_matrix <- stats::model.matrix(~group, data = metadata)
+
+    corrected_vst <- limma::removeBatchEffect(
+        vst_data,
+        batch = metadata$library,
+        design = design_matrix
+    )
+
+    pre_corrected <- list(vst = corrected_vst, metadata = metadata, design_matrix = design_matrix)
+
+    scores <- score_pre_corrected_top_dose(config, pre_corrected, method = "ssgsea")
+
+    output_dir <- file.path(config$output_directory, "ssGSEA")
+    table_dir <- file.path(output_dir, "Tables")
+    object_dir <- file.path(output_dir, "Objects")
+
+    dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+    dir.create(object_dir, recursive = TRUE, showWarnings = FALSE)
+
+    save_csv(
+        data.frame(pathway = rownames(scores), as.data.frame(scores)),
+        file.path(table_dir, "ssGSEA_KEGG_scores_pre_corrected_full.csv"),
+        row.names = FALSE
+    )
+    saveRDS(scores, file.path(object_dir, "ssgsea_kegg_scores_pre_corrected_full.rds"))
+
+    message("ssGSEA pre-corrected (full dataset) scoring complete: ", nrow(scores), " pathways x ", ncol(scores), " samples.")
+
+    list(scores = scores, metadata = metadata)
+
+}
